@@ -1,0 +1,94 @@
+/* Converter: shared tokens and base styles. Design "the press": every file is a slab whose length is its size,
+   and converting presses it. Materials (bed, plate, cap, groove), ink, the raw material and one signal color.
+   The app follows Windows through prefers-color-scheme; data-theme on <html> forces a theme (dev tools only). */
+
+@font-face {
+  font-family: "Mona Sans";
+  src: url("../fonts/MonaSansVF.woff2") format("woff2");
+  font-weight: 200 900;
+  font-stretch: 75% 125%;
+  font-display: block;
+}
+
+:root {
+  color-scheme: light dark;
+  /* materials */
+  --bed:    light-dark(#E8E7E3, #1E1D1B);   /* the press bed: queue surface; the native title bar takes it too */
+  --plate:  light-dark(#F6F5F2, #272624);   /* raised plates: panel, bar, sheets, hovered row */
+  --cap:    light-dark(#FFFFFF, #393834);   /* keys and the sliding cap of a choice */
+  --groove: light-dark(#DCDAD5, #161514);   /* recessed channels and wells */
+  --hair:   light-dark(rgba(40, 32, 18, .10), rgba(255, 246, 230, .075));
+  --hair-2: light-dark(rgba(40, 32, 18, .18), rgba(255, 246, 230, .14));
+  /* ink */
+  --ink:   light-dark(#1C1B18, #F2EFE8);
+  --ink-2: light-dark(#4F4B45, #A9A49B);
+  --ink-3: light-dark(#6B6760, #8A867E);
+  /* the material itself */
+  --raw:    light-dark(#C3C0B9, #4A4843);
+  --raw-hi: light-dark(#D3D0C9, #5C5953);
+  --raw-lo: light-dark(#A19E96, #34322E);
+  --hatch:       light-dark(rgba(40, 32, 18, .22), rgba(255, 246, 230, .16));
+  --score-hatch: light-dark(rgba(40, 32, 18, .13), rgba(0, 0, 0, .2));
+  --stop:        light-dark(rgba(40, 32, 18, .38), rgba(255, 246, 230, .32));
+  --sel:         light-dark(#FFFFFF, #2D2C29);
+  /* the one signal: pressed material, the press key, "on" */
+  --signal:      #FFC21A;
+  --signal-edge: light-dark(#CC9300, #B98600);
+  --signal-text: light-dark(#835C00, #FFCE47);
+  --on-signal:   #1E1703;
+  --danger:      light-dark(#B02F1E, #FF7664);
+  --danger-wash: light-dark(rgba(194, 58, 40, .08), rgba(255, 118, 100, .09));
+  /* depth */
+  --lift-1: light-dark(0 1px 0 rgba(40, 30, 10, .10), 0 1px 0 rgba(0, 0, 0, .35));
+  --lift-2: light-dark(0 1px 2px rgba(40, 30, 10, .12), 0 1px 2px rgba(0, 0, 0, .45));
+  --lift-3: light-dark(0 10px 30px rgba(40, 30, 10, .16), 0 14px 40px rgba(0, 0, 0, .5));
+  --cap-hi: light-dark(rgba(255, 255, 255, .9), rgba(255, 255, 255, .10));
+  --sheet-shadow: light-dark(0 -1px 0 rgba(40, 30, 10, .06), 0 -1px 0 rgba(255, 255, 255, .05));
+  --scrim:  light-dark(rgba(60, 52, 40, .28), rgba(0, 0, 0, .55));
+  --focus:  light-dark(#1C1B18, #F2EFE8);
+
+  --font: "Mona Sans", "Malgun Gothic", "Segoe UI", sans-serif;
+  --mono: "Cascadia Mono", Consolas, monospace;
+
+  /* The springs (see js/motion.js), sampled into linear() for CSS transitions that can't be interrupted anyway.
+     Interruptible motion runs through Motion in JS. */
+  --spring-snappy: linear(0, 0.0601, 0.1938, 0.3493, 0.507, 0.6469, 0.7591, 0.8488, 0.9145, 0.959, 0.9887, 1.0061, 1.0153, 1.0188, 1.0188, 1.0168, 1.0139, 1.0109, 1.008, 1.0056, 1.0037, 1.0022, 1.0012, 1.0005, 1);
+  --spring-smooth: linear(0, 0.056, 0.1721, 0.3059, 0.438, 0.553, 0.6503, 0.7313, 0.7946, 0.8442, 0.8834, 0.9127, 0.935, 0.9521, 0.9646, 0.9739, 0.981, 0.9861, 0.9898, 0.9926, 0.9946, 0.9961, 0.9972, 0.998, 1);
+  --spring-settle: linear(0, 0.0812, 0.2634, 0.4743, 0.6753, 0.8375, 0.9566, 1.0319, 1.0704, 1.0828, 1.0779, 1.0636, 1.0463, 1.0293, 1.0151, 1.0048, 0.9981, 0.9945, 0.9932, 0.9934, 0.9945, 0.996, 0.9974, 0.9986, 1);
+  --spring-sheet:  linear(0, 0.0436, 0.1432, 0.2667, 0.3941, 0.5114, 0.6175, 0.7077, 0.7816, 0.8406, 0.8857, 0.9208, 0.9469, 0.9659, 0.9793, 0.9884, 0.9945, 0.9985, 1.0008, 1.0021, 1.0026, 1.0027, 1.0026, 1.0023, 1);
+  --dur-snappy: 430ms;
+  --dur-smooth: 590ms;
+  --dur-settle: 920ms;
+  --dur-sheet: 590ms;
+}
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bed);
+  color: var(--ink);
+  font: 430 13px/18px var(--font);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: default; }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.tnum { font-variant-numeric: tabular-nums; }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--hair-2); border-radius: 5px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--raw); }
+::-webkit-scrollbar-track { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+}
+:root[data-still] *, :root[data-still] *::before, :root[data-still] *::after { animation: none !important; transition: none !important; }
