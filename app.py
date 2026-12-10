@@ -25,7 +25,7 @@ LOCK = LOCAL_DIR / 'instance.json'
 # The native title bar and the window background before the page paints, per theme:
 # (caption / background color, caption text color). Match the UI's top surface so there is
 # no white flash and no seam; the UI also sends its colors through api.set_chrome().
-CHROME = {'dark': ('#16191f', '#e7eaf0'), 'light': ('#eceef2', '#1a1e26')}
+CHROME = {'dark': ('#1e1d1b', '#f2efe8'), 'light': ('#e8e7e3', '#1c1b18')}   # --bed, --ink
 DEFAULT_SIZE = (1220, 800)
 MIN_SIZE = (960, 640)
 

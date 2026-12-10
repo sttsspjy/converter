@@ -184,6 +184,14 @@ class FramePickTests(unittest.TestCase):
         self.assertEqual(compare.first_from(self.times, 1 / 30), 1)
         self.assertEqual(compare.first_from(self.times, 5), 4)
 
+    def test_size_target(self):
+        self.assertEqual(compare.size_target('video', {'mode': 'size', 'target_mb': 25}), 25_000_000)
+        self.assertIsNone(compare.size_target('video', {'mode': 'quality', 'target_mb': 25}))
+        self.assertEqual(compare.size_target('gif', {'limit_on': True, 'limit_mb': 9.5}), 9_500_000)
+        self.assertIsNone(compare.size_target('gif', {'limit_on': False, 'limit_mb': 10}))
+        self.assertIsNone(compare.size_target('audio', {'opus_kbps': 128}))
+        self.assertIsNone(compare.size_target('video', None))
+
     def test_seek_point_lands_between_frames(self):
         self.assertAlmostEqual(compare.seek_point(2 / 30, 1 / 30), 1.5 / 30)
         self.assertLess(compare.seek_point(0.5, None), 0.5)
@@ -225,10 +233,10 @@ class FakeBackend:
     def media_path(self, job_id, which):
         return self.path if job_id == 'j1' and which in ('src', 'out') else None
 
-    def frame(self, job_id, side, t):
+    def frame(self, job_id, side, t, h=None):
         if job_id != 'j1':
             return None
-        return f'{side}@{t}'.encode(), 'image/png', {'X-Frame-Time': f'{t:.6f}'}
+        return (f'{side}@{t}' + (f'h{h}' if h else '')).encode(), 'image/png', {'X-Frame-Time': f'{t:.6f}'}
 
 
 class MediaServerTests(unittest.TestCase):
@@ -272,6 +280,10 @@ class MediaServerTests(unittest.TestCase):
         self.assertEqual((status, body, h['Content-Type']), (200, b'src@1.25', 'image/png'))
         self.assertEqual(h['X-Frame-Time'], '1.250000')
         self.assertIn('X-Frame-Time', h['Access-Control-Expose-Headers'])
+        status, _, body = self.get(self.srv.frame_url('j1', 'out', 'abc') + '?t=2&h=80')
+        self.assertEqual((status, body), (200, b'out@2.0h80'))
+        status, _, body = self.get(self.srv.frame_url('j1', 'out', 'abc') + '?t=2&h=big')
+        self.assertEqual((status, body), (200, b'out@2.0'))
 
     def test_wrong_token_unknown_job_and_bad_routes_are_404(self):
         bad = [self.srv.media_url('j1').replace(self.srv.token, 'nope'), self.srv.media_url('j2'),

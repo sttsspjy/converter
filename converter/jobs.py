@@ -44,7 +44,7 @@ def _natural_key(p: Path):
 class Job:
     PUBLIC = ('id', 'path', 'name', 'rel_dir', 'kind', 'task', 'tasks', 'info', 'thumb', 'trim',
               'status', 'progress', 'stage', 'eta', 'speed', 'error', 'hint', 'log', 'notes', 'warning',
-              'out', 'out_size', 'written', 'summary', 'started', 'finished', 'rev')
+              'out', 'out_size', 'written', 'summary', 'estimate', 'size', 'started', 'finished', 'rev')
 
     def __init__(self, path: Path, rel_dir: str):
         self.id = uuid.uuid4().hex[:12]
@@ -71,6 +71,11 @@ class Job:
         self.out_size = None
         self.written = None         # bytes of the output written so far, while running
         self.summary = None
+        self.estimate = None        # the running plan's expected output bytes (set when it starts)
+        try:
+            self.size = path.stat().st_size   # known before probing finishes
+        except OSError:
+            self.size = None
         self.started = None
         self.finished = None
         self.rev = 0
@@ -466,7 +471,8 @@ class Queue:
                 job.general = s['general']
                 job.cancel_flag = False
                 self.update(job, status='queued', progress=0.0, stage='Waiting', eta=None, error=None, hint=None,
-                            log='', warning=None, notes=[], out=None, out_size=None, written=None)
+                            log='', warning=None, notes=[], out=None, out_size=None, written=None,
+                            estimate=None)
                 self.batch.add(job.id)
                 n += 1
             self.cv.notify_all()
@@ -593,7 +599,7 @@ class Queue:
                 raise tasks.PlanError('The original file is gone: it was moved or deleted after it was added')
             caps = TOOLS.caps()
             plan = tasks.PLANNERS[job.task](job.info, job.settings, job.trim, caps)
-            self.update(job, summary=plan['summary'])
+            self.update(job, summary=plan['summary'], estimate=plan.get('estimate'))
             ext = tasks.output_ext(job.task, job.settings, job.info, job.path)
             with self.lock:
                 final = self._resolve_output(job, ext)

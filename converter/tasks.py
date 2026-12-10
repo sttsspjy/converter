@@ -101,15 +101,42 @@ def fmt_kbps(k: float) -> str:
     return f'{k / 1000:.1f} Mbps' if k >= 1000 else f'{int(k)} kbps'
 
 
-def trim_args(trim, before_input: bool) -> list[str]:
+FORMAT_NAME = {'gif': 'GIF', 'webp': 'WebP', 'mp4': 'MP4', 'jpg': 'JPEG', 'png': 'PNG', 'avif': 'AVIF'}
+
+
+def format_name(fmt: str) -> str:
+    """How a format is written in summaries: "WebP", not "WEBP"."""
+    return FORMAT_NAME.get(fmt, str(fmt).upper())
+
+
+# Containers without a seek index: ffmpeg seeks in them by guesswork and can land after the point
+# asked for, which made trimmed encodes start a few frames late (and audio drift from video).
+UNINDEXED = frozenset({'.ts', '.mts', '.m2ts', '.m2t', '.mpg', '.mpeg', '.vob', '.flv'})
+TRIM_PREROLL = 10.0
+
+
+def trim_preroll(trim, src: str | None) -> float:
+    """Seconds decoded before the trim start and then cut away exactly, for unindexed sources."""
+    if not trim or not trim[0] or not src or Path(src).suffix.lower() not in UNINDEXED:
+        return 0.0
+    return min(float(trim[0]), TRIM_PREROLL)
+
+
+def trim_args(trim, before_input: bool, src: str | None = None, cut_in_output: bool = True) -> list[str]:
+    """-ss/-t for a trim. Indexed files seek straight to the start; unindexed ones seek a little
+    earlier and drop the rest after decoding (an output -ss, or the caller's own trim filter when
+    cut_in_output is False), so the cut is frame-exact either way."""
     if not trim:
         return []
     start, end = trim
+    start = start or 0
+    pre = trim_preroll(trim, src)
     if before_input:
-        return ['-ss', f'{start:.3f}'] if start else []
+        return ['-ss', f'{start - pre:.3f}'] if start - pre > 0 else []
+    out = ['-ss', f'{pre:.3f}'] if pre and cut_in_output else []
     if end is not None:
-        return ['-t', f'{end - (start or 0):.3f}']
-    return []
+        out += ['-t', f'{end - start:.3f}']
+    return out
 
 
 # ── video ──────────────────────────────────────────────────────────────────
@@ -200,7 +227,7 @@ def video_plan(info: dict, s: dict, trim, caps: dict) -> dict:
 def _video_cmd(src: str, info: dict, s: dict, plan: dict, trim, out: str,
                pass_no: int | None = None, vkbps: int | None = None) -> list[str]:
     codec, enc = plan['codec'], plan['encoder']
-    a = trim_args(trim, True) + ['-i', src] + trim_args(trim, False)
+    a = trim_args(trim, True, src) + ['-i', src] + trim_args(trim, False, src)
     a += ['-map', f'0:{info["video_index"]}']
     analysis = pass_no == 1
     if plan['amode'] != 'none' and not analysis:
@@ -325,13 +352,18 @@ def gif_plan(info: dict, s: dict, trim, caps: dict) -> dict:
     if info.get('kind') == 'video' and fmt == 'gif' and dur > 20:
         parts.append(f'{dur:.0f} s long, trim it for a smaller GIF')
     return {'width': nw, 'height': nh, 'fps': fps, 'format': fmt,
-            'summary': ', '.join([fmt.upper()] + parts), 'estimate': None}
+            'summary': ', '.join([format_name(fmt)] + parts), 'estimate': None}
 
 
 def _gif_cmd(src, info, s, w, h, fps, colors, trim, out):
-    a = trim_args(trim, True) + ['-i', src] + trim_args(trim, False)
+    # The palette must only see frames that end up in the GIF, so an unindexed source's preroll is cut
+    # by a trim filter at the head of the chain rather than after it.
+    a = trim_args(trim, True, src) + ['-i', src] + trim_args(trim, False, src, cut_in_output=False)
     vin = f'0:{info.get("video_index", "v:0")}'
     pre = []
+    preroll = trim_preroll(trim, src)
+    if preroll:
+        pre.append(f'trim=start={preroll:.3f},setpts=PTS-STARTPTS')
     if fps:
         pre.append(f'fps={fps}')
     if (w, h) != (info['width'], info['height']):
@@ -434,7 +466,7 @@ def audio_execute(ctx):
             # Anything opusenc can't read goes through a lossless FLAC first, which
             # carries the tags and cover art along.
             ctx.stage('Decoding')
-            a = trim_args(ctx.trim, True) + ['-i', src] + trim_args(ctx.trim, False) + ['-map', '0:a:0']
+            a = trim_args(ctx.trim, True, src) + ['-i', src] + trim_args(ctx.trim, False, src) + ['-map', '0:a:0']
             if has_cover and cover == 'keep':
                 a += ['-map', f'0:{info["cover_index"]}', '-c:v', 'copy', '-disposition:v', 'attached_pic']
             a += ['-map_metadata', '0', '-c:a', 'flac', '-compression_level', '0',
@@ -448,7 +480,7 @@ def audio_execute(ctx):
         return
 
     ctx.stage('Encoding')
-    a = trim_args(ctx.trim, True) + ['-i', src] + trim_args(ctx.trim, False) + ['-map', '0:a:0']
+    a = trim_args(ctx.trim, True, src) + ['-i', src] + trim_args(ctx.trim, False, src) + ['-map', '0:a:0']
     if has_cover and cover != 'remove' and fmt in ('mp3', 'aac', 'flac'):
         a += ['-map', f'0:{info["cover_index"]}', '-disposition:v:0', 'attached_pic']
         if cover == 'shrink':
@@ -475,7 +507,7 @@ def image_plan(info: dict, s: dict, trim, caps: dict) -> dict:
     if info.get('animated'):
         q += ', first frame only' if fmt == 'jpg' else ', animated'
     return {'format': fmt, 'width': nw, 'height': nh, 'estimate': None,
-            'summary': f'{fmt.upper()}, {nw}×{nh}{q}'}
+            'summary': f'{format_name(fmt)}, {nw}×{nh}{q}'}
 
 
 ANIMATED_IMAGE = {'webp': 'WEBP', 'png': 'PNG', 'avif': 'AVIF'}

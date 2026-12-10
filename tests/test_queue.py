@@ -292,12 +292,19 @@ class FailureFieldsTests(QueueTestBase):
         self.assertEqual(job.status, 'error')
         self.assertIn('moved or deleted', job.hint['text'])
 
+    def test_size_is_known_before_probing(self):
+        f = self.src('early.mp4')
+        f.write_bytes(b'x' * 1234)
+        job = Job(f, '')
+        self.assertEqual((job.size, job.public()['size'], job.public()['estimate']), (1234, 1234, None))
+
     def test_restart_clears_hint_and_written(self):
         job = self.run_failing(jobs.EncodeError('No capable devices found', ''))
-        job.written = 123
+        job.written, job.estimate = 123, 456
         with self.q.lock:            # the dispatcher can't pick it up while we look
             self.q.start([job.id])
             self.assertEqual((job.status, job.hint, job.written, job.error), ('queued', None, None, None))
+            self.assertIsNone(job.estimate)
             self.q.cancel([job.id])
 
 

@@ -105,6 +105,20 @@ def grid(first: float, fps: float | None, a: float, b: float) -> list[float]:
     return [first + i / fps for i in range(i0, i1)]
 
 
+def size_target(task: str | None, settings: dict | None) -> int | None:
+    """The size in bytes this job's run was asked to stay under (video "Fit a file size", GIF
+    "Keep it under a size"), or None."""
+    s = settings or {}
+    try:
+        if task == 'video' and s.get('mode') == 'size':
+            return int(float(s['target_mb']) * 1_000_000)
+        if task == 'gif' and s.get('limit_on'):
+            return int(float(s['limit_mb']) * 1_000_000)
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 # ── one side of a compare ──────────────────────────────────────────────────
 
 class Media:
@@ -329,7 +343,7 @@ class Compare:
         ver = format(os.stat(out).st_mtime_ns, 'x')
         offset = float(job.trim[0]) if job.trim and job.trim[0] else 0.0
         res = {'mode': 'audio' if audio else 'visual', 'still': False, 'duration': 0.0, 'offset': offset,
-               'fps': None, 'frames': None}
+               'fps': None, 'frames': None, 'start': None, 'target': size_target(job.task, job.settings)}
 
         def side(name: str, path: str, info: dict) -> dict:
             d = {'url': self.urls.media_url(job.id, name), 'frame': None, 'size': os.path.getsize(path),
@@ -368,11 +382,42 @@ class Compare:
             res['fps'] = out_info.get('fps')
             res['frames'] = out_info.get('frames') or (
                 int(round(res['duration'] * res['fps'])) if res['fps'] and res['duration'] else None)
+            res['start'] = self._start_moment(om, res['duration'])
         return res
 
+    def _start_moment(self, om: Media, duration: float) -> float | None:
+        """A good first moment to show: the output's keyframe nearest 40 % in, so its first frame decodes
+        at once instead of after a whole group of pictures (seconds of decoding on a 1080p60 clip)."""
+        if not duration or duration <= 0:
+            return None
+        try:
+            first = self._first(om)
+            x = first + duration * 0.4
+            a, b = max(om.start, x - 6.0), x + 6.0
+            args = [TOOLS.ffprobe, '-v', 'error', '-read_intervals', f'{a:.6f}%{b:.6f}', '-show_entries',
+                    'packet=pts_time,flags', '-of', 'csv=p=0']
+            if om.stream is not None:
+                args[3:3] = ['-select_streams', str(om.stream)]
+            r = run(args + [om.path], timeout=30)
+            keys = []
+            for line in r.stdout.decode('ascii', 'ignore').splitlines():
+                f = line.strip().split(',')
+                if len(f) > 1 and 'K' in f[1] and 'D' not in f[1]:
+                    try:
+                        keys.append(float(f[0]) - first)
+                    except ValueError:
+                        pass
+            keys = [k for k in keys if 0 <= k < duration - EPS]
+            return round(min(keys, key=lambda k: abs(k - duration * 0.4)), 6) if keys else None
+        except Exception as e:  # noqa: BLE001
+            log.debug('start moment: %s', e)
+            return None
+
     # ── frames ──
-    def frame(self, job_id: str, side: str, t: float) -> tuple[bytes, str, dict] | None:
-        """(image bytes, mime, extra headers) for one side at output time t, or None."""
+    def frame(self, job_id: str, side: str, t: float, h: int | None = None) -> tuple[bytes, str, dict] | None:
+        """(image bytes, mime, extra headers) for one side at output time t, or None. `h` asks for a
+        small frame of that height (filmstrip thumbnails) instead of the full-resolution one."""
+        h = int(h) if isinstance(h, (int, float)) and 16 <= h <= 1080 else None
         job = self.get_job(job_id)
         if job is None or side not in ('src', 'out') or not job.info:
             return None
@@ -389,7 +434,7 @@ class Compare:
             sm = self._media(job.path, job.info)
             if om.still or sm.still:
                 m = om if side == 'out' else sm
-                data, mime = self._render(m, 0.0, None)
+                data, mime = self._render(m, 0.0, None, h)
                 return data, mime, {'X-Frame-Time': '0'}
             # The output frame on screen at t…
             out_first = self._first(om)
@@ -398,7 +443,7 @@ class Compare:
             f_out = times[k]
             d = f_out - out_first
             if side == 'out':
-                data, mime = self._render(om, f_out, times[k - 1] if k else None)
+                data, mime = self._render(om, f_out, times[k - 1] if k else None, h)
             else:
                 # …and the source frame it was made from.
                 if k + 1 < len(times):
@@ -411,7 +456,7 @@ class Compare:
                 target = self._anchor(sm, offset) + d + gap / 2
                 times = self._window(sm, target)
                 j = last_before(times, target)
-                data, mime = self._render(sm, times[j], times[j - 1] if j else None)
+                data, mime = self._render(sm, times[j], times[j - 1] if j else None, h)
             return data, mime, {'X-Frame-Time': f'{d:.6f}'}
         except Exception as e:  # noqa: BLE001
             log.warning('frame %s/%s at %s failed: %s', job_id, side, t, e)
@@ -499,8 +544,9 @@ class Compare:
                     im.load()
             return frame_delay(im.info.get('duration'), im.format) if n > 1 else 0.0
 
-    def _render(self, m: Media, t: float, prev: float | None) -> tuple[bytes, str]:
-        key = (m.key, m.stream, 'still' if m.still else round(t, 6), m.cap)
+    def _render(self, m: Media, t: float, prev: float | None, h: int | None = None) -> tuple[bytes, str]:
+        cap = min(h, m.cap) if h else m.cap
+        key = (m.key, m.stream, 'still' if m.still else round(t, 6), cap)
         hit = self.frames.get(key)
         if hit:
             return hit
@@ -517,9 +563,9 @@ class Compare:
         try:
             with self.render_slots:
                 if m.engine == 'pillow':
-                    res = self._pillow_frame(m, t)
+                    res = self._pillow_frame(m, t, cap)
                 else:
-                    res = self._ffmpeg_frame(m, t, prev)
+                    res = self._ffmpeg_frame(m, t, prev, cap)
             self.frames.put(key, res)
             return res
         finally:
@@ -528,7 +574,7 @@ class Compare:
                     self.inflight.pop(key, None)
                 ev.set()
 
-    def _pillow_frame(self, m: Media, t: float) -> tuple[bytes, str]:
+    def _pillow_frame(self, m: Media, t: float, cap: int) -> tuple[bytes, str]:
         from PIL import Image, ImageOps
         with Image.open(m.path) as im:
             if not m.still:
@@ -540,29 +586,32 @@ class Compare:
             icc = im.info.get('icc_profile')
             alpha = im.mode in ('RGBA', 'LA', 'PA', 'RGBa', 'La') or 'transparency' in im.info
             frame = im.convert('RGBA' if alpha else 'RGB')
-        if frame.height > m.cap:
-            frame = frame.resize((max(1, round(frame.width * m.cap / frame.height)), m.cap), Image.LANCZOS)
+        if frame.height > cap:
+            frame = frame.resize((max(1, round(frame.width * cap / frame.height)), cap), Image.LANCZOS)
         return _encode(frame, icc)
 
-    def _ffmpeg_frame(self, m: Media, t: float, prev: float | None) -> tuple[bytes, str]:
+    def _ffmpeg_frame(self, m: Media, t: float, prev: float | None, cap: int) -> tuple[bytes, str]:
         args = [TOOLS.ffmpeg, '-hide_banner', '-v', 'error', '-nostdin']
         vf = []
         if not m.still:
             at = seek_point(t, prev)
             # The frame is picked by its own timestamp (-copyts keeps them as ffprobe reports
-            # them). Containers without an index can seek past the keyframe before `at`, and the
+            # them), so the seek only says where decoding starts: the keyframe at or before a hair
+            # past the frame, which is the frame itself when it is a keyframe (one frame to decode,
+            # not a whole group of pictures). -noaccurate_seek keeps ffmpeg from dropping frames
+            # before -ss itself. Containers without an index can seek past that keyframe, and the
             # decoder then skips to the next one, so those start a few seconds earlier.
             pre = PREROLL if Path(m.path).suffix.lower() in UNINDEXED else 0.0
-            ss = at - m.start - pre
-            args.append('-copyts')
+            ss = t + 0.0005 - m.start - pre
+            args += ['-copyts', '-noaccurate_seek']
             if ss > 0.0005:
                 args += ['-ss', f'{ss:.6f}']
             vf.append(f"select='gte(t\\,{at:.6f})'")
         args += ['-i', m.path]
         if m.stream is not None:
             args += ['-map', f'0:{m.stream}']
-        if m.height and m.height > m.cap:
-            vf.append(f'scale=-2:{m.cap}:flags=lanczos')
+        if m.height and m.height > cap:
+            vf.append(f'scale=-2:{cap}:flags=lanczos')
         vf.append('format=rgba' if m.alpha else 'format=rgb24')
         args += ['-frames:v', '1', '-an', '-sn', '-dn', '-vf', ','.join(vf),
                  '-c:v', 'png', '-compression_level', '3', '-f', 'image2pipe', '-']

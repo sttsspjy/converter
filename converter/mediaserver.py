@@ -7,7 +7,7 @@ Routes (all behind a random per-run token):
   /media/<token>/<id>/out             its finished output
   /media/<token>/<id>/src.flac        a decoded FLAC of the source (for A/B of formats
   /media/<token>/<id>/out.flac        WebView2 can't play), and of the output
-  /frame/<token>/<id>/<side>/<ver>?t=<seconds>   a compare frame (PNG/JPEG)
+  /frame/<token>/<id>/<side>/<ver>?t=<seconds>[&h=<px>]   a compare frame (PNG/JPEG); h: a small one
 Only paths the backend resolves from a job id are ever served.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ MEDIA_WHICH = ('out', 'src.flac', 'out.flac')
 class MediaServer:
     def __init__(self, backend):
         """backend.media_path(job_id, which) -> path | None   (which: src, out, src.flac, out.flac)
-        backend.frame(job_id, side, t) -> (bytes, mime, headers) | None
+        backend.frame(job_id, side, t, h) -> (bytes, mime, headers) | None
         A plain function is accepted too: resolve(job_id) -> source path."""
         if callable(backend) and not hasattr(backend, 'media_path'):
             resolve = backend
@@ -69,11 +69,16 @@ class MediaServer:
                             return
                         self._file(server.backend.media_path(parts[2], which))
                     elif parts[0] == 'frame' and len(parts) == 5 and parts[3] in ('src', 'out'):
+                        q = parse_qs(query)
                         try:
-                            t = float(parse_qs(query).get('t', ['0'])[0])
+                            t = float(q.get('t', ['0'])[0])
                         except ValueError:
                             t = 0.0
-                        self._frame(server.backend.frame(parts[2], parts[3], t))
+                        try:
+                            h = int(q['h'][0]) if 'h' in q else None
+                        except ValueError:
+                            h = None
+                        self._frame(server.backend.frame(parts[2], parts[3], t, h))
                     else:
                         self.send_error(404)
                 except (ConnectionError, OSError):

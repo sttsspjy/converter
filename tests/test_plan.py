@@ -75,6 +75,8 @@ class VideoPlanTests(unittest.TestCase):
         g = tasks.gif_plan({'kind': 'gif', 'width': 400, 'height': 300, 'fps': 20, 'duration': 3},
                            dict(DEFAULTS['gif'], fps=10), None, CAPS)
         self.assertEqual(g['summary'], 'GIF, 400×300, 10 fps, 256 colors')
+        self.assertTrue(tasks.image_plan({'width': 800, 'height': 600}, {**DEFAULTS['image'], 'format': 'webp'}, None, {})
+                        ['summary'].startswith('WebP, 800×600'))
         for summary in (p['summary'], g['summary']):
             self.assertNotIn('·', summary)
 
@@ -109,6 +111,30 @@ class AudioPlanTests(unittest.TestCase):
         p = tasks.audio_plan({'kind': 'audio', 'duration': 10, 'has_cover': True},
                              dict(DEFAULTS['audio'], cover='shrink'), None, CAPS)
         self.assertEqual(p['summary'], 'Opus 128 kbps, cover shrunk')
+
+
+class TrimArgsTests(unittest.TestCase):
+    def test_indexed_file_seeks_straight_to_the_start(self):
+        self.assertEqual(tasks.trim_args((12.5, 20.0), True, 'C:/v/clip.mp4'), ['-ss', '12.500'])
+        self.assertEqual(tasks.trim_args((12.5, 20.0), False, 'C:/v/clip.mp4'), ['-t', '7.500'])
+        self.assertEqual(tasks.trim_args((0, None), True, 'C:/v/clip.mp4'), [])
+
+    def test_unindexed_file_seeks_early_and_cuts_after_decoding(self):
+        self.assertEqual(tasks.trim_args((30.0, 40.0), True, 'C:/cam/00012.MTS'), ['-ss', '20.000'])
+        self.assertEqual(tasks.trim_args((30.0, 40.0), False, 'C:/cam/00012.MTS'), ['-ss', '10.000', '-t', '10.000'])
+        # less than the preroll in: decode from the very start
+        self.assertEqual(tasks.trim_args((4.0, None), True, 'C:/rec.ts'), [])
+        self.assertEqual(tasks.trim_args((4.0, None), False, 'C:/rec.ts'), ['-ss', '4.000'])
+        self.assertEqual(tasks.trim_args((30.0, 40.0), False, 'C:/rec.ts', cut_in_output=False), ['-t', '10.000'])
+
+    def test_gif_palette_never_sees_the_preroll(self):
+        info = {'width': 640, 'height': 360, 'video_index': 0}
+        s = dict(DEFAULTS['gif'])
+        cmd = tasks._gif_cmd('C:/cam/a.mts', info, s, 640, 360, 15, 256, (30.0, 33.0), 'out.gif')
+        fc = cmd[cmd.index('-filter_complex') + 1]
+        self.assertTrue(fc.startswith('[0:0]trim=start=10.000,setpts=PTS-STARTPTS,fps=15,'), fc)
+        self.assertEqual(cmd[:cmd.index('-i')], ['-ss', '20.000'])
+        self.assertNotIn('10.000', cmd[cmd.index('-i') + 2:cmd.index('-filter_complex')])
 
 
 class GpuNameTests(unittest.TestCase):

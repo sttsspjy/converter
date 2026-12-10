@@ -136,6 +136,7 @@ class CompareTest(unittest.TestCase):
                            trim=(2.0, 5.0))
         info = self.cmp.info(job.id)
         self.assertEqual((info['mode'], info['still'], info['offset']), ('visual', False, 2.0))
+        self.assertIsNone(info['target'])      # "Keep the look": no size target
         self.assertAlmostEqual(info['duration'], 3.0, delta=0.1)
         self.assertEqual((info['src']['width'], info['out']['height']), (320, 240))
         self.assertEqual(info['out']['label'], 'H.264')
@@ -158,6 +159,13 @@ class CompareTest(unittest.TestCase):
     def test_transport_stream_source_lines_up(self):
         job = self.run_job(self.dir / 'g30.ts', {'video': {'codec': 'h264', 'encoder': 'cpu', 'speed': 'fast'}})
         self.assert_aligned(job, [0, 1 / 30, 0.5, 1.234, 2.9, 6.0], expect=lambda t: int(t * 30 + 1e-6))
+
+    def test_trimmed_transport_stream_starts_on_the_trim_point(self):
+        # Seeking in an unindexed container can land late; the encode used to start 4 frames after
+        # the trim point (and compare then lined up the wrong frames).
+        job = self.run_job(self.dir / 'g30.ts', {'video': {'codec': 'h264', 'encoder': 'cpu', 'speed': 'fast'}},
+                           trim=(2.0, 5.0))
+        self.assert_aligned(job, [0, 0.5, 1.234, 2.9], expect=lambda t: int((t + 2.0) * 30 + 1e-6))
 
     def test_output_replaced_after_finishing_is_not_compared(self):
         job = self.run_job(self.dir / 'still.png', {'image': {'format': 'webp', 'max_side': 320}})
@@ -183,6 +191,12 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(r.headers['Content-Type'], 'image/png')
             self.assertEqual(index_of(r.read()), 120)
             self.assertAlmostEqual(float(r.headers['X-Frame-Time']), 4.0, delta=0.001)
+        # h= asks for a small frame (filmstrip thumbnails): same moment, that height.
+        for side in ('src', 'out'):
+            with urllib.request.urlopen(info[side]['frame'] + '?t=4&h=60', timeout=30) as r:
+                png = r.read()
+                self.assertEqual(Image.open(io.BytesIO(png)).size[1], 60)
+                self.assertEqual(index_of(png), 120)
         with urllib.request.urlopen(info['out']['url'], timeout=30) as r:
             self.assertEqual(len(r.read()), Path(job.out).stat().st_size)
 
