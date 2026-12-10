@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -298,3 +299,28 @@ class MediaServerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OpenPathTests(unittest.TestCase):
+    """api.open_path: a file type with no app opens Windows' "Open with" dialog instead of failing silently."""
+
+    def setUp(self):
+        from converter import api as api_mod
+        self.api_mod = api_mod
+        fd, self.path = tempfile.mkstemp(suffix='.opus')
+        os.close(fd)
+
+    def tearDown(self):
+        os.unlink(self.path)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows only')
+    def test_no_associated_app_falls_back_to_open_with(self):
+        with mock.patch.object(self.api_mod.os, 'startfile', side_effect=OSError('No application is associated'),
+                               create=True), \
+             mock.patch.object(self.api_mod.subprocess, 'Popen') as popen:
+            self.assertTrue(self.api_mod.Api.open_path(None, self.path))
+        self.assertEqual(popen.call_args[0][0][:2], ['rundll32.exe', 'shell32.dll,OpenAs_RunDLL'])
+
+    def test_missing_file_is_false(self):
+        self.assertFalse(self.api_mod.Api.open_path(None, self.path + '.gone'))
+        self.assertFalse(self.api_mod.Api.reveal(None, self.path + '.gone'))

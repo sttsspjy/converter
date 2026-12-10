@@ -180,16 +180,38 @@ class Api:
         return out
 
     # ── files ──
-    def reveal(self, path: str):
-        if path and os.path.exists(path):
+    def reveal(self, path: str) -> bool:
+        """Show the file selected in Explorer. False when it no longer exists."""
+        if not path or not os.path.exists(path):
+            return False
+        try:
             if IS_WIN:
                 subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
             else:
                 subprocess.Popen(['xdg-open', str(Path(path).parent)])
+            return True
+        except OSError:
+            return False
 
-    def open_path(self, path: str):
-        if path and os.path.exists(path):
-            os.startfile(path) if IS_WIN else subprocess.Popen(['xdg-open', path])
+    def open_path(self, path: str) -> bool:
+        """Open the file in its default app. Without one (an .opus file on a fresh Windows), Windows'
+        "Open with" dialog is shown instead. False when the file is gone or nothing could be opened."""
+        if not path or not os.path.exists(path):
+            return False
+        try:
+            if IS_WIN:
+                os.startfile(path)
+            else:
+                subprocess.Popen(['xdg-open', path])
+            return True
+        except OSError:
+            if not IS_WIN:
+                return False
+        try:
+            subprocess.Popen(['rundll32.exe', 'shell32.dll,OpenAs_RunDLL', os.path.normpath(path)])
+            return True
+        except OSError:
+            return False
 
     def media_url(self, job_id: str, which: str = 'src') -> str | None:
         """Streamable URL of a job's source ('src') or finished output ('out')."""

@@ -418,8 +418,8 @@
       jobs.forEach((j, i) => { out[j.id] = res[i]; });
       return out;
     },
-    async reveal(path) { log('reveal', path); M.calls.push(['reveal', path]); },
-    async open_path(path) { log('open_path', path); M.calls.push(['open_path', path]); },
+    async reveal(path) { log('reveal', path); M.calls.push(['reveal', path]); return true; },
+    async open_path(path) { log('open_path', path); M.calls.push(['open_path', path]); return true; },
     async copy_file(id) { log('copy_file', id); M.calls.push(['copy_file', id]); return !!M.jobs.get(id)?.out; },
     async media_url(id, which = 'src') {
       const j = M.jobs.get(id);
