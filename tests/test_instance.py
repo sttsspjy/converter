@@ -61,3 +61,39 @@ class ForwardingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WebCacheTests(unittest.TestCase):
+    """An update must not show the previous version's cached pages (see app.refresh_web_cache)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix='conv-cache-'))
+        self.ui = self.dir / 'ui'
+        (self.ui / 'js').mkdir(parents=True)
+        (self.ui / 'index.html').write_text('<!doctype html>', 'utf-8')
+        (self.ui / 'js' / 'app.js').write_text('1', 'utf-8')
+        self.storage = self.dir / 'webview'
+        self.cache = self.storage / 'EBWebView' / 'Default' / 'Cache'
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def fill_cache(self):
+        self.cache.mkdir(parents=True, exist_ok=True)
+        (self.cache / 'data_0').write_bytes(b'old page')
+
+    def test_cache_survives_while_the_ui_is_unchanged_and_goes_when_it_changes(self):
+        self.fill_cache()
+        app.refresh_web_cache(self.storage, self.ui)          # first launch with this UI
+        self.assertFalse(self.cache.exists())
+        self.fill_cache()
+        app.refresh_web_cache(self.storage, self.ui)          # same UI: the cache stays
+        self.assertTrue((self.cache / 'data_0').exists())
+        (self.ui / 'js' / 'app.js').write_text('22', 'utf-8')  # an update rewrote a script
+        app.refresh_web_cache(self.storage, self.ui)
+        self.assertFalse(self.cache.exists())
+        self.assertTrue((self.ui / 'index.html').exists())     # only the cache is touched
+
+    def test_missing_storage_is_fine(self):
+        app.refresh_web_cache(self.storage, self.ui)
+        self.assertTrue((self.storage / 'ui-fingerprint.txt').is_file())

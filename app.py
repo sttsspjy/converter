@@ -184,8 +184,39 @@ def create_app(paths: list[str], *, on_top: bool = False, focus: bool = True):
     return api, window, srv
 
 
+def ui_fingerprint(root: Path) -> str:
+    """Changes whenever any file under ui/ does (an update, or an edit in a source checkout)."""
+    import hashlib
+    h = hashlib.sha1()
+    for f in sorted(p for p in root.rglob('*') if p.is_file()):
+        st = f.stat()
+        h.update(f'{f.relative_to(root).as_posix()}|{st.st_size}|{st.st_mtime_ns}\n'.encode('utf-8'))
+    return h.hexdigest()
+
+
+def refresh_web_cache(storage: Path, ui_root: Path):
+    """Drop WebView2's HTTP cache when the UI files changed since the last launch.
+
+    pywebview serves ui/ from a fixed localhost port without Cache-Control (bottle's static_file
+    replaces the no-store header pywebview sets), so WebView2 caches the files heuristically and,
+    after an update, could show the previous version's pages and scripts."""
+    import shutil
+    mark = storage / 'ui-fingerprint.txt'
+    try:
+        now = ui_fingerprint(ui_root)
+        if mark.is_file() and mark.read_text('ascii').strip() == now:
+            return
+        for sub in ('Cache', 'Code Cache'):
+            shutil.rmtree(storage / 'EBWebView' / 'Default' / sub, ignore_errors=True)
+        storage.mkdir(parents=True, exist_ok=True)
+        mark.write_text(now, 'ascii')
+    except OSError as e:
+        logging.getLogger('converter').warning('could not refresh the web cache: %s', e)
+
+
 def run(api, srv):
     import webview
+    refresh_web_cache(LOCAL_DIR / 'webview', RES_DIR / 'ui')
     webview.start(debug=os.environ.get('CONVERTER_DEBUG') == '1', icon=str(RES_DIR / 'assets' / 'icon.ico'),
                   storage_path=str(LOCAL_DIR / 'webview'), private_mode=False)
 
