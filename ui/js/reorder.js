@@ -1,7 +1,8 @@
 /* Drag to reorder. Ready and queued rows can be picked up by the grip or anywhere on the row (after a few pixels of
    travel). The row lifts and follows the pointer 1:1; the others slide to open a slot. Slots only open next to rows
-   that can move: running and finished rows stay put and the slot skips over them. A multi-selection travels as a
-   stack with a count. Dropping springs the row into its slot with the velocity it was released at, then
+   that can move: running and finished rows stay put and the slot skips over them. Group lines stay whole: a group's
+   own rows reorder only within it, and other rows drop only at a group's edges. A multi-selection travels as a
+   stack with a count (rows from different groups can't travel together; the row under the pointer goes alone). Dropping springs the row into its slot with the velocity it was released at, then
    api.reorder() gets the new order. Esc springs everything back. */
 'use strict';
 (() => {
@@ -30,7 +31,8 @@
     return s;
   }
 
-  const isMovable = (n) => n.classList.contains('row') && Model.canMove(Model.job(n.dataset.id) || {});
+  const isRow = (n) => !!n && n.classList.contains('row');
+  const isMovable = (n) => isRow(n) && Model.canMove(Model.job(n.dataset.id) || {});
   const geo = (n) => drag.geo.get(n);
 
   function onDown(e) {
@@ -61,18 +63,23 @@
     const { el } = press;
     press = null;
     const id = el.dataset.id;
+    const items = [...ctx.list.children].filter((n) => !n.classList.contains('leaving') && !n.classList.contains('ghost'));
+    const groupOf = new Map();       // row id → the group line it sits under
+    for (const n of items) if (n.classList.contains('group')) for (const m of n._members || []) groupOf.set(m, n);
+    const home = groupOf.get(id) || null;
     const picked = ctx.selected();
-    const stack = picked.length > 1 && picked.includes(id) && picked.every((x) => isMovable(ctx.rows.get(x)?.el || el));
+    const stack = picked.length > 1 && picked.includes(id) &&
+      picked.every((x) => isMovable(ctx.rows.get(x)?.el || el) && (groupOf.get(x) || null) === home);
     if (!stack) ctx.select([id], { focus: false });
     const ids = stack ? picked : [id];
 
-    const items = [...ctx.list.children].filter((n) => !n.classList.contains('leaving'));
     const g = new Map(items.map((n) => [n, { top: n.offsetTop, h: n.offsetHeight }]));
     const dragged = ids.map((x) => ctx.rows.get(x).el);
     const listTop = ctx.list.getBoundingClientRect().top;
+    const remaining = items.filter((n) => !dragged.includes(n));
     drag = {
-      primary: el, dragged, items, geo: g,
-      remaining: items.filter((n) => !dragged.includes(n)),
+      primary: el, dragged, items, geo: g, groupOf, home, remaining,
+      origin: items.slice(0, items.indexOf(dragged[0])).filter((n) => !dragged.includes(n)).length,
       H: dragged.reduce((a, n) => a + g.get(n).h, 0),
       base: g.get(items[0]).top,
       grab: e.clientY - listTop - g.get(el).top,
@@ -114,14 +121,34 @@
     let bestD = Infinity;
     let y = drag.base;
     for (let s = 0; s <= R.length; s++) {
-      const allowed = (s > 0 && isMovable(R[s - 1])) || (s < R.length && isMovable(R[s]));
-      if (allowed) {
+      if (allowed(s)) {
         const d = Math.abs(y + hp / 2 - center);
         if (d < bestD) { bestD = d; best = s; }
       }
       if (s < R.length) y += geo(R[s]).h;
     }
     return best;
+  }
+
+  /** May the dragged rows go in slot s (before remaining[s])? A group's own rows only between its line and its end;
+      other rows anywhere but inside a group. The slot also needs a movable row beside it (looking past group lines),
+      and where the rows came from is always allowed. */
+  function allowed(s) {
+    if (s === drag.origin) return true;
+    const R = drag.remaining;
+    const prev = R[s - 1];
+    const next = R[s];
+    const groupOf = (n) => (!n ? null : n.classList.contains('group') ? n : drag.groupOf.get(n.dataset.id) || null);
+    if (drag.home) {
+      if (groupOf(prev) !== drag.home) return false;
+      return isMovable(prev) || (groupOf(next) === drag.home && isMovable(next));
+    }
+    if (isRow(next) && groupOf(next) && groupOf(prev) === groupOf(next)) return false;
+    let a = s - 1;
+    while (a >= 0 && !isRow(R[a])) a--;
+    let b = s;
+    while (b < R.length && !isRow(R[b])) b++;
+    return (a >= 0 && isMovable(R[a])) || (b < R.length && isMovable(R[b]));
   }
 
   /** Everything after the slot moves down by the dragged rows' height; everything before closes up. */
@@ -186,7 +213,7 @@
     d.items.forEach((n) => sp(n).y.set(0));
     S.order = ids;
     S.pendingOrder = { ids, until: Date.now() + 2000 };
-    S.api.reorder(ids);
+    Model.call('reorder', ids);
     ctx.arrange();
     for (const n of d.items) {
       if (!n.isConnected) continue;

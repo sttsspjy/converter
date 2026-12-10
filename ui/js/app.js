@@ -69,7 +69,7 @@
     S.rev = snap.rev;
     const fetchChanged = JSON.stringify(snap.fetch) !== JSON.stringify(S.fetch);
     if (snap.fetch) S.fetch = snap.fetch;
-    if (snap.tools_rev !== S.toolsRev) { S.toolsRev = snap.tools_rev; refreshTools(); }
+    if (snap.tools_rev !== S.toolsRev && toolsAsking !== snap.tools_rev) refreshTools(snap.tools_rev);
     if (changed.length || orderChanged || fetchChanged) {
       render({ changed: changed.map((j) => j.id), orderChanged, all: fetchChanged, panel: replan || fetchChanged });
     }
@@ -88,6 +88,8 @@
   async function poll() {
     apply(await S.api.poll(S.rev));
   }
+  /** A poll now, outside the loop (after Convert, so the key stays down until the files show as queued). */
+  const pollNow = () => poll().catch((e) => console.error(e));
 
   async function loop() {
     try { await poll(); } catch (e) { console.error(e); }
@@ -99,8 +101,9 @@
   let planSeq = 0;
   async function replan() {
     const seq = ++planSeq;
-    const fresh = await S.api.preview();
-    if (seq !== planSeq) return;                 // a newer request is on its way
+    let fresh;
+    try { fresh = await S.api.preview(); } catch (e) { console.error(e); if (seq === planSeq) setTimeout(schedulePreview, 2000); return; }
+    if (seq !== planSeq || !fresh) return;       // a newer request is on its way
     // preview() skips queued and running jobs; they keep the plan they were started with.
     const plans = {};
     for (const id of S.order) {
@@ -126,9 +129,14 @@
     S.toolsRev = info.tools_rev;
   }
 
-  async function refreshTools() {
+  // tools_rev is stored only once tools_info() has answered, so a failed call is retried on the next poll.
+  let toolsAsking = null;
+  async function refreshTools(rev) {
     const hadFfmpeg = !S.missing.includes('ffmpeg');
-    applyTools(await S.api.tools_info());
+    toolsAsking = rev;
+    let info;
+    try { info = await S.api.tools_info(); } catch (e) { console.error(e); return; } finally { toolsAsking = null; }
+    applyTools({ tools_rev: rev, ...info });
     if (!hadFfmpeg && !S.missing.includes('ffmpeg')) toast('All set. Drop some files in.');
     render({ all: true });
     schedulePreview();
@@ -136,7 +144,7 @@
 
   async function fetchTools(names) {
     S.fetchAsked = names;
-    if (await S.api.fetch_tools(names)) {
+    if (await M.call('fetch_tools', names)) {
       S.fetch = { active: names[0], done: 0, total: 0, error: null, failed: null, queue: [...names] };
       render({ all: true });
     }
@@ -149,8 +157,8 @@
     picking = true;
     try { window.onFilesAdded(await fn()); } finally { picking = false; }
   }
-  const addFiles = () => pick(() => S.api.pick_files());
-  const addFolder = () => pick(() => S.api.pick_folder());
+  const addFiles = () => pick(() => M.call('pick_files'));
+  const addFolder = () => pick(() => M.call('pick_folder'));
 
   /** Python calls this after a drop, a "Send to" or a file picker, with add_paths()'s result. */
   window.onFilesAdded = (r) => {
@@ -161,15 +169,19 @@
   };
 
   // ── files dragged over the window (Python collects the paths on drop) ────
+  // The empty bed fills its footprints; a list grows an empty footprint at its end. Both say how many are coming when
+  // the drag can tell: a folder (or a file type Windows doesn't name) can't be counted before the drop.
   let depth = 0;
-  const edge = U.$('#dropedge');
-  const edgeSpring = Motion.value(0).on((v) => { edge.style.opacity = v; });
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
-  function dragging(on) {
-    Empty.dragOver(on);
-    edgeSpring.to(on && !Queue.empty ? 1 : 0, 'smooth');
+  function dropText(e) {
+    const items = [...(e.dataTransfer?.items || [])].filter((i) => i.kind === 'file');
+    return items.length && items.every((i) => i.type) ? `Drop to add ${U.plural(items.length, 'file')}` : 'Drop to add';
   }
-  document.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); if (depth++ === 0) dragging(true); });
+  function dragging(on, text) {
+    Empty.dragOver(on, text);
+    Queue.dropHint(on, text);
+  }
+  document.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); if (depth++ === 0) dragging(true, dropText(e)); });
   document.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; if (--depth <= 0) { depth = 0; dragging(false); } });
   document.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
   document.addEventListener('drop', (e) => { e.preventDefault(); depth = 0; dragging(false); });
@@ -234,7 +246,7 @@
     settings: () => S.settings,
     toast,
     root: U.$('#app'),
-    addFiles, addFolder, fetchTools, settingsChanged,
+    addFiles, addFolder, fetchTools, settingsChanged, pollNow,
   };
 
   if (window.pywebview?.api) boot();

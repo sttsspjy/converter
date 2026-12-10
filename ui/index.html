@@ -33,8 +33,8 @@
         <h1 id="empty-title">Drop files to make them smaller</h1>
         <p>Videos get re-encoded, GIFs get compressed, and music becomes Opus with its tags and cover art. Drop a whole album folder to do every track.</p>
         <div class="keys">
-          <button class="key" data-add="files">Choose files<span class="kbd">Ctrl+O</span></button>
-          <button class="key" data-add="folder">Choose a folder<span class="kbd">Ctrl+Shift+O</span></button>
+          <button class="key" data-add="files"><i data-icon="plus"></i>Add files<span class="kbd">Ctrl+O</span></button>
+          <button class="key" data-add="folder"><i data-icon="folder"></i>Add folder<span class="kbd">Ctrl+Shift+O</span></button>
         </div>
         <p class="about"><span id="about-version"></span><button class="link" id="about-repo"></button></p>
       </section>
@@ -42,7 +42,7 @@
       <section class="empty setup" id="setup" hidden>
         <div class="footprints" aria-hidden="true">
           <div class="lane fetching" id="setup-print" style="--orig:.86"><i class="hollow"></i><i class="raw"></i><i class="stop"></i></div>
-          <div class="fetch-line" id="setup-line" hidden><span id="setup-what"></span><span class="tnum" id="setup-count"></span></div>
+          <div class="fetch-line" id="setup-line" hidden><span id="setup-what"></span><span id="setup-count"></span></div>
         </div>
         <h1>One download before you start</h1>
         <p id="setup-text"></p>
@@ -54,8 +54,6 @@
         <p class="about">Already have ffmpeg? Put <code>ffmpeg.exe</code> and <code>ffprobe.exe</code> on your PATH and restart Converter.</p>
       </section>
     </main>
-
-    <div class="dropedge" id="dropedge" aria-hidden="true"></div>
 
     <aside class="panel" id="panel" aria-label="Settings">
       <nav class="tabs" id="tabs"></nav>

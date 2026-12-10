@@ -2,13 +2,22 @@
 
    The slab is driven by three springs written to CSS custom properties on the lane: --orig (the footprint, a
    fraction of the lane), --done (how far the press has travelled) and --ratio (output ÷ original). The CSS clips the
-   slab parts from those, so progress only repaints. The readout's numerals loosen and tighten with --done.
+   slab parts from those, so progress only repaints. The ram sits where the raw material ends and travels from the end
+   stop down to the result. The readout's numerals tighten with --done, and finish tightening in the payoff.
+
+   Inside an album group a row is compact: no cover (the group line has it) and no status line unless something needs
+   one; its state sits beside the name instead.
 
    A row patches itself from a job (`patch`), and caches each part's markup so unchanged parts never touch the DOM. */
 'use strict';
 (() => {
   const M = Model;
   const FLOOR = 0.16;
+  const LIVE = 0.4;            // the share of the numerals' loose → dense travel taken while running; the payoff does the rest
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let easing = null;
+  const smoothEasing = () => (easing ??= Motion.css('smooth').easing);   // the smooth spring as a CSS linear() curve
+  const RAW_ERROR = /^[A-Z]\w*(Error|Exception)\b/;   // a Python exception's text, not words for people
 
   /** Footprint: 0.16 + 0.84 × √(size ÷ largest), so a 3 MB screenshot and a 312 MB clip share one ruler. The ratio
       is capped at 1:400 so a tiny file next to a huge one keeps a visible slab. */
@@ -100,9 +109,23 @@
     return waits > 0 ? `Waiting for ${U.plural(waits, 'file')} to finish` : 'Starts next';
   }
 
+  /** What failed in plain words, and the raw text behind it for the log ("Show ffmpeg output" / "Show details"). */
+  function errorParts(j) {
+    const raw = !!j.log || RAW_ERROR.test(j.error || '');
+    const text = raw
+      ? j.hint?.text || (j.log ? 'ffmpeg couldn’t convert this file.' : 'Converter couldn’t finish this file.')
+      : j.error || j.hint?.text || 'Something went wrong.';
+    let details = j.log || (raw ? j.error : '') || '';
+    if (j.log && j.error && !j.log.includes(j.error)) details = `${j.log}\n${j.error}`;
+    return { text, details, what: j.log ? 'ffmpeg output' : 'details' };
+  }
+
+  const savedHTML = (j) => `<span class="saved">Saved as <button class="link" data-act="open" title="${U.esc(j.out)}">${U.esc(M.fileName(j.out))}</button></span>`;
+  const speedText = (j) => M.stageText(j) + (j.speed ? ` at ${j.speed.toFixed(j.speed < 10 ? 1 : 0)}× speed` : '');
+
   function statusHTML(j, expanded) {
     const esc = U.esc;
-    const editable = ['ready', 'error', 'cancelled'].includes(j.status);
+    const editable = ['ready', 'error', 'cancelled', 'done'].includes(j.status);
     const summary = M.summary(j);
     switch (j.status) {
       case 'probing': return '<span class="t">Reading the file…</span>';
@@ -114,35 +137,51 @@
       case 'queued':
         return taskHTML(j, false) + (summary ? `<span class="t">${esc(summary)}</span>` : '') + `<span class="faint">${esc(startsText(j))}</span>` + trimmedHTML(j);
       case 'running': {
-        const speed = j.speed ? ` at ${j.speed.toFixed(j.speed < 10 ? 1 : 0)}× speed` : '';
         const retry = M.retryText(j);
-        return taskHTML(j, false) + `<span class="ink">${esc(M.stageText(j) + speed)}</span>` +
+        return taskHTML(j, false) + `<span class="ink">${esc(speedText(j))}</span>` +
           (retry ? `<span class="t" title="${esc((j.notes || []).join('\n'))}">${esc(retry)}</span>` : '') +
           (summary ? `<span class="faint">${esc(summary)}</span>` : '');
       }
       case 'done': {
+        const task = taskHTML(j, editable);
         const warn = j.warning ? `<span class="warn">${esc(sentence(j.warning))}</span>` : '';
-        if (M.skipped(j)) return '<span class="t">Skipped. A file with that name is already there.</span>' + warn;
+        if (M.skipped(j)) return task + '<span class="t">Skipped. A file with that name is already there.</span>' + warn;
         const d = M.delta(j);
-        if (d > 0) return `<span class="warn">Came out ${pct(d)} bigger. The original was already well compressed, so keep that one.</span>` + warn;
+        const bigger = d > 0 ? `<span class="warn">Came out ${pct(d)} bigger. The original was already well compressed, so keep that one.</span>` : '';
         const tries = (j.notes || []).length;
         const faint = summary + (tries ? `, took ${tries + 1} tries` : '');
-        return `${smallKey('compare', 'compare', 'Compare')}<span class="saved">Saved as <button class="link" data-act="open" title="${esc(j.out)}">${esc(M.fileName(j.out))}</button></span>` +
-          (faint ? `<span class="faint" title="${esc((j.notes || []).join('\n'))}">${esc(faint)}</span>` : '') + warn;
+        return task + smallKey('compare', 'compare', 'Compare') + savedHTML(j) +
+          (faint ? `<span class="faint" title="${esc((j.notes || []).join('\n'))}">${esc(faint)}</span>` : '') + bigger + warn;
       }
       case 'error': {
-        // Plain-words errors (a plan that can't work) have no tool output; for tool failures the hint says it plainly.
-        const text = j.log && j.hint?.text ? j.hint.text : (j.error || j.hint?.text || 'Something went wrong.');
+        // Plain-words errors (a plan that can't work) say so directly; a tool's failure gets plain words and its raw
+        // output goes under "Show ffmpeg output".
+        const e = errorParts(j);
         let fix = '';
         if (j.hint?.action === 'retry_cpu') fix = smallKey('cpu', 'cpu', 'Retry on CPU');
         else if (j.hint?.action === 'trim' && M.canTrim(j)) fix = smallKey('trim', 'trim', 'Trim it');
-        const log = j.log ? `<button class="link" data-act="log">${expanded ? 'Hide' : 'Show'} ffmpeg output</button>` : '';
-        return `<span class="err" title="${esc(j.error || '')}">${esc(sentence(text))}</span>${fix}${log}`;
+        const log = e.details ? `<button class="link" data-act="log">${expanded ? 'Hide' : 'Show'} ${e.what}</button>` : '';
+        return taskHTML(j, editable) + `<span class="err">${esc(sentence(e.text))}</span>${fix}${log}`;
       }
       case 'cancelled': return taskHTML(j, editable) + '<span class="t">Cancelled</span>' + trimmedHTML(j);
       default: return '';
     }
   }
+
+  /** A compact album track's state, one line beside its name. Problems, errors and warnings still get a status line. */
+  function noteHTML(j) {
+    const esc = U.esc;
+    switch (j.status) {
+      case 'probing': return 'Reading the file…';
+      case 'unsupported': return esc(sentence(j.error) || 'Not a video, audio or image file.');
+      case 'queued': return esc(startsText(j));
+      case 'running': return `<span class="ink">${esc(speedText(j))}</span>`;
+      case 'done': return M.skipped(j) ? 'Skipped. A file with that name is already there.' : smallKey('compare', 'compare', 'Compare') + savedHTML(j);
+      case 'cancelled': return 'Cancelled';
+      default: return M.specParts(j).map(esc).join('&ensp;');
+    }
+  }
+  const needsLine = (j) => j.status === 'error' || !!M.problem(j) || (j.status === 'done' && (!!j.warning || (M.delta(j) ?? 0) > 0));
 
   function actionsHTML(j) {
     const remove = act('remove', 'x', 'Remove from list');
@@ -168,7 +207,8 @@
         const est = M.estimate(j);
         return [`<div class="big loose">${sizeHTML(s)}</div>`, est ? `<div class="sub">about ${U.bytes(est)}</div>` : ''];
       }
-      case 'failed': case 'dim': case 'none': return [`<div class="big loose dim">${sizeHTML(s)}</div>`, ''];
+      case 'failed': case 'dim': return [`<div class="big loose dim">${sizeHTML(s)}</div>`, ''];
+      case 'none': return ['<div class="big loose dim">—</div>', ''];
       default: return [`<div class="big loose">${sizeHTML(s)}</div>`, ''];
     }
   }
@@ -181,6 +221,7 @@
       this.mode = null;
       this.cache = {};
       this.inGroup = false;
+      this.compact = false;      // an album track: no cover, state beside the name
       this.expanded = false;     // the ffmpeg output is showing
       this.entering = false;     // waiting for its extrusion to start
       this.landing = false;      // finished and waiting for (or running) its payoff, which owns the lane and text
@@ -197,6 +238,7 @@
       </li>`);
       const q = (s) => this.el.querySelector(s);
       this.$ = { thumb: q('.thumb'), name: q('.name b'), dir: q('.name .dir'), spec: q('.spec'), lane: q('.lane'), freed: q('.freed'), readout: q('.readout'), actions: q('.actions'), status: q('.status') };
+      this.fades = [];           // the payoff's text fades, cancelled if it's overtaken
       const lane = this.$.lane;
       this.orig = Motion.value(0).on((v) => lane.style.setProperty('--orig', v.toFixed(4)));
       this.ratio = Motion.value(1).on((v) => lane.style.setProperty('--ratio', Math.max(0.001, v).toFixed(4)));
@@ -237,7 +279,6 @@
       // The folder (when the row isn't under a group line) gives way before the file name does.
       this.put('dir', this.$.dir, !this.inGroup && j.rel_dir ? `${U.esc(M.relDir(j))}/` : '');
       if (this.put('name', this.$.name, U.esc(j.name))) this.$.name.parentNode.title = j.path || j.name;
-      this.put('spec', this.$.spec, M.specParts(j).map(U.esc).join('&ensp;'));
 
       // the slab
       this.setFootprint(fp, first);
@@ -323,7 +364,7 @@
       if (!g.rate && eta > 0 && p > 0) g.rate = (1 - p) / eta;
       const sub = this.$.sub;
       const left = eta != null ? U.left(eta) : '';
-      if (sub && sub.textContent !== left) sub.textContent = left;
+      if (sub && sub._t !== left) { sub._t = left; sub.innerHTML = M.digits(left); }
     }
 
     /** Where the glide wants --done this frame: the last report plus the measured rate, never past one second of
@@ -335,13 +376,14 @@
       return Math.max(this.done.x, Math.min(0.995, g.p + ahead));
     }
 
-    /** The running readout: percent in numerals that tighten from loose to dense as the press travels. */
+    /** The running readout: percent in numerals that tighten as the press travels, 40 % of the way from loose to
+        dense; the payoff takes them the rest. */
     drawLive(p) {
       const big = this.$.big;
       if (!big) return;
       const n = Math.floor(Math.min(1, p) * 100 + 1e-6);
-      if (n !== this.lastPct) { this.$.num.textContent = n; this.lastPct = n; }
-      const k = Math.min(1, Math.max(0, p));
+      if (n !== this.lastPct) { this.$.num.innerHTML = M.digits(String(n)); this.lastPct = n; }
+      const k = LIVE * Math.min(1, Math.max(0, p));
       big.style.fontWeight = Math.round(300 + 440 * k);
       big.style.fontStretch = `${(122 - 47 * k).toFixed(1)}%`;
     }
@@ -368,6 +410,11 @@
     }
 
     patchText(j, mode) {
+      // An album track says its state beside its name, and gets a status line only when something needs one.
+      const line = !this.compact || needsLine(j);
+      this.el.classList.toggle('compact', this.compact);
+      this.el.classList.toggle('has-line', this.compact && line);
+      this.put('spec', this.$.spec, line ? M.specParts(j).map(U.esc).join('&ensp;') : noteHTML(j));
       if (!this.live) {
         const [big, sub] = readoutHTML(j, mode);
         if (this.put('readout', this.$.readout, big + sub)) { this.$.big = null; this.$.sub = null; }
@@ -378,60 +425,142 @@
     }
 
     patchLog(j) {
-      const show = j.status === 'error' && this.expanded && j.log;
+      const show = j.status === 'error' && this.expanded && errorParts(j).details;
       let wrap = this.el.querySelector('.log-wrap');
       if (show && !wrap) {
         wrap = U.el(`<div class="log-wrap"><pre class="log"></pre><button class="icon copy" data-act="copylog" title="Copy the output" aria-label="Copy the output">${Icons.copy}</button></div>`);
         this.el.appendChild(wrap);
       }
-      if (show && wrap.firstChild.textContent !== j.log) wrap.firstChild.textContent = j.log;
+      if (show && wrap.firstChild.textContent !== show) wrap.firstChild.textContent = show;
       if (!show && wrap) wrap.remove();
       this.el.classList.toggle('has-log', !!show);
     }
 
-    /** The payoff when a conversion finishes: the ram completes its stroke, the raw part is gone, the pressed slab
-        lands long and springs back to its true length, the saving slides into the hollow, the numerals finish
-        tightening and the thumbnail drops into place. `instant` jumps to the end (off screen, reduced motion). */
+    /** The payoff when a conversion finishes, one moment of about 700 ms:
+        1. the readout swaps the percent for the original size and counts down to the result while its numerals finish
+           tightening; the status line fades;
+        2. the ram completes its stroke to the result as the last raw material goes;
+        3. it lifts, the pressed slab lands long (max(P × 1.22, P + 16 px)) and springs back to its true length, the
+           saving slides out from under the ram into the hollow, the thumbnail drops and the new status line rises.
+        A result bigger than the original doesn't land: its slab turns back into raw material and runs past the stop.
+        `instant` jumps to the end (off screen, reduced motion). */
     async finish(instant) {
       const mode = laneMode(this.job);
       if (mode !== 'pressed' && mode !== 'over') return this.unland();   // it changed again while waiting its turn
-      const lane = this.$.lane;
-      if (instant) {
-        this.live = false;
-        this.done.set(1);
-        this.ratio.set(M.ratio(this.job) ?? 1);
-        this.setMode(lane, mode);
-      } else {
-        // The ram completes its stroke (a short one: the last report was close to the end), the numerals reach 100.
-        this.live = true;
-        if (this.done.x < 0.985) await this.done.to(1, 'snappy').done();
-        else this.done.set(1);
-        if (laneMode(this.job) !== mode) return this.unland();
-        const r = M.ratio(this.job) ?? 1;
-        this.live = false;
-        this.setMode(lane, mode);
-        // Land a touch long (about 22 %) and spring back: an outward kick on the settle spring. When the running
-        // ratio was far off (no bytes or estimate to go on), the slab just presses down to its size instead.
-        if (Math.abs(this.ratio.x - r) < 0.3 * r) this.ratio.follow(this.ratio.x).to(r, 'settle', { v: 5.1 * r });
-        else this.ratio.to(r, 'smooth');
-        const th = this.$.thumb;
-        Motion.animate(-3, 0, { response: 0.32, damping: 0.55, onUpdate: (y) => { th.style.transform = y ? `translateY(${y}px)` : ''; } });
-      }
       const j = this.job;
+      const lane = this.$.lane;
+      const r = M.ratio(j) ?? 1;
+      this.glide = null;
+      this.live = false;
+      if (instant) {
+        this.done.set(1);
+        this.ratio.set(r);
+        this.setMode(lane, mode);
+        this.landed(j, mode);
+        this.cache.readout = null;
+        this.patchText(j, mode);
+        return;
+      }
+
+      // 1. the readout counts, the old status fades
+      this.countReadout(j, mode);
+      const fade = (el) => el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, easing: 'ease-in', fill: 'forwards' });
+      const texts = [this.$.status, this.$.actions, ...(this.compact ? [this.$.spec] : [])];
+      this.fades = texts.map(fade);
+
+      // 2. the stroke
+      const STROKE = { response: 0.26, damping: 1 };
+      this.done.to(1, STROKE);
+      this.ratio.to(r, STROKE);
+      await sleep(230);
+      if (laneMode(this.job) !== mode || !this.el.isConnected) return this.unland();
+
+      // 3. the landing
+      this.setMode(lane, mode);
+      if (mode === 'pressed') {
+        // An outward kick on the settle spring, sized so its one overshoot peaks at max(P × 1.22, P + 16 px).
+        const { response, damping } = Motion.presets.settle;
+        const w = (2 * Math.PI) / response;
+        const wd = w * Math.sqrt(1 - damping * damping);
+        const tp = Math.atan(wd / (damping * w)) / wd;
+        const gain = (Math.exp(-damping * w * tp) * Math.sin(wd * tp)) / wd;     // peak per unit of starting velocity
+        const px = Math.max(1, lane.clientWidth * this.orig.x);
+        const peak = Math.max(0.22 * r, 16 / px);
+        this.ratio.follow(this.ratio.x).to(r, 'settle', { v: peak / gain });
+      } else this.ratio.to(r, 'smooth');
+      const th = this.$.thumb;
+      Motion.animate(-3, 0, { response: 0.32, damping: 0.55, onUpdate: (y) => { th.style.transform = y ? `translateY(${y}px)` : ''; } });
+      this.landed(j, mode);
+      this.patchText(j, mode);
+      const rise = (el, delay = 0) => el.animate([{ opacity: 0, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 360, delay, easing: smoothEasing(), fill: 'backwards' });
+      this.fades.forEach((a) => a.cancel());
+      this.fades = texts.map((el) => rise(el, 60));
+      const sub = this.$.readout.children[1];
+      if (sub) { sub.style.opacity = ''; this.fades.push(rise(sub)); }
+      if (mode === 'pressed') {
+        // the saving slides out from under the ram into the hollow
+        const f = this.$.freed;
+        const d0 = f.offsetWidth + 6;
+        Motion.animate(0, 1, {
+          preset: 'smooth',
+          onUpdate: (x) => {
+            const d = (1 - x) * d0;
+            f.style.transform = d > 0.1 ? `translateX(${-d.toFixed(2)}px)` : '';
+            f.style.clipPath = d > 6.1 ? `inset(0 0 0 ${(d - 6).toFixed(2)}px)` : '';
+          },
+        });
+      }
+    }
+
+    /** The original size counts to the result on smooth while the numerals tighten from where the running press left
+        them to dense. The readout's cache is set to the resting markup, so patches leave the counting one alone. */
+    countReadout(j, mode) {
+      const s = M.size(j);
+      const out = j.out_size;
+      const [bigHTML, subHTML] = readoutHTML(j, mode);
+      this.cache.readout = bigHTML + subHTML;
+      const ro = this.$.readout;
+      ro.innerHTML = `<div class="big live"><span class="n"></span><span class="u"></span></div>${subHTML}`;
+      if (ro.children[1]) ro.children[1].style.opacity = '0';     // "from 98.2 MB" rises with the landing
+      this.$.big = this.$.num = this.$.sub = null;
+      const big = ro.firstChild;
+      const num = big.firstChild;
+      const unit = big.lastChild;
+      const k0 = LIVE * Math.min(1, this.done.x);
+      const span = s != null && out != null ? out - s : 0;
+      const end = U.bytesParts(out ?? s);
+      let still = false;        // the figures reached the result: plain (proportional) from here, while the face still tightens
+      const draw = (v) => {
+        const k = span ? Math.min(1, Math.max(0, (v - s) / span)) : 1;
+        const f = k0 + (1 - k0) * k;
+        big.style.fontWeight = Math.round(300 + 440 * f);
+        big.style.fontStretch = `${(122 - 47 * f).toFixed(1)}%`;
+        unit.style.fontWeight = Math.round(300 + 300 * f);
+        const p = U.bytesParts(v);
+        if (still) return;
+        if (p.value === end.value && p.unit === end.unit) { still = true; big.style.fontVariantNumeric = 'normal'; num.textContent = p.value; }
+        else if (num._v !== p.value) { num._v = p.value; num.innerHTML = M.digits(p.value); }
+        if (unit.textContent !== p.unit) unit.textContent = p.unit;
+      };
+      const rest = () => { big.className = 'big dense'; big.style.fontWeight = big.style.fontStretch = big.style.fontVariantNumeric = unit.style.fontWeight = ''; };
+      if (!span) { draw(out ?? s); rest(); return; }
+      draw(s);
+      Motion.animate(s, out, { preset: 'smooth', onUpdate: draw, onDone: rest });
+    }
+
+    /** The row's text after the payoff (or in its place): the saving, and the payoff no longer owns the row. */
+    landed(j, mode) {
       this.landing = false;
       this.freed(mode === 'pressed' ? M.delta(j) : null);
-      this.cache.readout = null;
-      this.patchText(j, mode);
-      if (!instant && mode === 'pressed') {
-        const f = this.$.freed;
-        Motion.animate(0, 1, { preset: 'smooth', onUpdate: (x) => { f.style.opacity = x; f.style.transform = x < 1 ? `translateX(${(1 - x) * -14}px)` : ''; } });
-      }
     }
 
     /** The payoff was overtaken (retried, removed from done): draw whatever the job is now. */
     unland() {
       this.landing = false;
       this.live = false;
+      this.fades.forEach((a) => a.cancel());
+      this.fades = [];
       this.cache.readout = null;
       this.patch(this.job, this.fp);
     }

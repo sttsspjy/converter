@@ -9,7 +9,9 @@
   let saved = null;        // the spring the "saved" total counts on
   let starting = false;    // Convert was pressed and the queue hasn't caught up yet
 
-  const savedHTML = (b) => { const p = U.bytesParts(b); return `${p.value}<span class="u">${p.unit}</span><em>saved</em>`; };
+  const savedHTML = (b) => { const p = U.bytesParts(b); return `${M.digits(p.value)}<span class="u">${p.unit}</span><em>saved</em>`; };
+  /** "Converted" from "D:\Videos\Converted"; a drive root stays "D:\". */
+  const folderName = (p) => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop() + (/^[A-Za-z]:[\\/]?$/.test(p) ? '\\' : '');
 
   /** "1 converting, 2 waiting, 1:34 left". The time is given only when every active file is running and has one. */
   function activeText(t) {
@@ -25,8 +27,9 @@
     const t = M.tally();
     const setup = S.missing.includes('ffmpeg') || S.fetch.queue?.includes('ffmpeg');
 
-    // strip
+    // strip; while the list is empty its add keys give way to the empty state's
     el.addFiles.disabled = el.addFolder.disabled = setup;
+    el.strip.classList.toggle('bare', !t.all.length);
     const count = t.all.length ? `${U.plural(t.all.length, 'file')}${t.bytes ? `, ${U.bytes(t.bytes)}` : ''}` : '';
     if (el.count.textContent !== count) el.count.textContent = count;
     el.clearDone.hidden = !t.done.length;
@@ -41,8 +44,7 @@
     Controls.syncGroove(el.mode, o.mode);
     el.folder.hidden = o.mode !== 'folder';
     el.folder.classList.toggle('unset', !o.folder);
-    // The end of a long path matters most: the span is laid out right to left, the marks keep the path's own order.
-    el.folder.lastChild.textContent = `\u200E${o.folder || 'Choose a folder'}\u200E`;
+    el.folder.lastChild.textContent = o.folder ? folderName(o.folder) : 'Choose a folder';
     el.folder.title = o.folder ? `${o.folder}\nClick to change` : 'Choose the output folder';
     el.conflict.querySelector('.v').textContent = (CONFLICT.find(([v]) => v === (o.conflict || 'rename')) || CONFLICT[0])[1];
 
@@ -66,13 +68,18 @@
     if (el.startLabel.textContent !== label) el.startLabel.textContent = label;
   }
 
+  /** Convert what the key counts: ready files without a plan problem (a "Too long for 25 MB" file waits for its fix).
+      The key stays down until a poll shows them queued. */
   async function start() {
     if (el.start.disabled) return;
+    const ids = M.tally().startable.map((j) => j.id);
+    if (!ids.length) return;
     starting = true;
     update();
     try {
-      const n = await S.api.start(null);
+      const n = await M.call('start', ids);
       if (n) App.toast(`Converting ${U.plural(n, 'file')}`, { icon: 'check' });
+      await App.pollNow();
     } finally {
       starting = false;
       update();
@@ -82,15 +89,15 @@
   async function setMode(mode) {
     if (mode === S.settings.output.mode && (mode !== 'folder' || S.settings.output.folder)) return;
     const next = mode === 'folder' && !S.settings.output.folder
-      ? await S.api.choose_output_folder()
-      : await S.api.save_settings({ output: { mode } });
+      ? await M.call('choose_output_folder')
+      : await M.call('save_settings', { output: { mode } });
     if (next) S.settings = next;
     update();
     Panel.sync();
   }
 
   async function chooseFolder() {
-    const next = await S.api.choose_output_folder();
+    const next = await M.call('choose_output_folder');
     if (next) { S.settings = next; update(); Panel.sync(); }
   }
 
@@ -101,7 +108,7 @@
       onPick: async (v) => {
         S.settings.output.conflict = v;
         update();
-        const next = await S.api.save_settings({ output: { conflict: v } });
+        const next = await M.call('save_settings', { output: { conflict: v } });
         if (next) S.settings = next;
       },
     });
@@ -110,7 +117,7 @@
   function init() {
     const $ = (id) => document.getElementById(id);
     el = {
-      addFiles: $('add-files'), addFolder: $('add-folder'), count: $('count'), update: $('update'),
+      strip: $('add-files').parentElement, addFiles: $('add-files'), addFolder: $('add-folder'), count: $('count'), update: $('update'),
       clearDone: $('clear-done'), clearAll: $('clear-all'),
       mode: $('dest-mode'), folder: $('dest-folder'), conflict: $('conflict'),
       totals: $('totals'), big: $('totals').querySelector('.big'), sub: $('totals').querySelector('.sub'),
@@ -118,14 +125,14 @@
     };
     el.addFiles.onclick = () => App.addFiles();
     el.addFolder.onclick = () => App.addFolder();
-    el.update.onclick = () => S.update && S.api.open_url(S.update.url);
-    el.clearDone.onclick = () => S.api.clear('finished');
-    el.clearAll.onclick = () => S.api.clear('all');
+    el.update.onclick = () => S.update && M.call('open_url', S.update.url);
+    el.clearDone.onclick = () => M.call('clear', 'finished');
+    el.clearAll.onclick = () => M.call('clear', 'all');
     el.mode.onclick = (e) => { const b = e.target.closest('button'); if (b) setMode(JSON.parse(b.dataset.v)); };
     el.mode.addEventListener('keydown', Controls.grooveKeys);
     el.folder.onclick = chooseFolder;
     el.conflict.onclick = conflictMenu;
-    el.cancelAll.onclick = () => S.api.cancel(null);
+    el.cancelAll.onclick = () => M.call('cancel', null);
     el.start.onclick = start;
     update();
     document.fonts?.ready.then(() => Controls.placeCaps(el.mode.parentElement));

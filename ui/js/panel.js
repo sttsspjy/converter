@@ -245,8 +245,10 @@
   const panes = {};               // task → { el, fields: [{spec, el}] }
   const moreOpen = {};            // task → bool, for this session
   let tab = null;
-  let shown = [];                 // tabs currently offered
+  let userTab = false;            // the user picked a tab; from then on only they change it
+  let hadWork = false;            // files were waiting at the last sync
   let tabsEl, panesEl;
+  let smoothEasing = null;        // the smooth spring as a CSS linear() curve, for the pane switch
 
   function build(task) {
     const el = U.el(`<div class="pane" role="tabpanel" aria-label="${M.TAB_NAME[task]} settings" hidden></div>`);
@@ -276,19 +278,20 @@
     }
   }
 
-  /** Which tabs to offer: the tasks among files not finished yet (all four when there are none). */
+  /** Files not finished yet, per task: the counts on the tabs. */
   function tabCounts() {
     const counts = {};
     for (const j of M.jobs()) if (j.task && j.status !== 'unsupported' && j.status !== 'done') counts[j.task] = (counts[j.task] || 0) + 1;
     return counts;
   }
 
+  /** All four tabs, always (image settings can be set while only a video is listed), with a count where files are
+      waiting. The plate opens on the first task with files, and follows the first files into an idle list until the
+      user picks a tab; it never switches by itself while files are waiting. */
   function syncTabs() {
     const counts = tabCounts();
-    const want = Object.keys(counts).length ? M.TASKS.filter((t) => counts[t]) : M.TASKS;
-    if (want.join() !== shown.join()) {
-      shown = want;
-      tabsEl.innerHTML = `<div class="groove tabs-g" role="tablist"><span class="cap"></span>${want.map((t) =>
+    if (!tabsEl.firstChild) {
+      tabsEl.innerHTML = `<div class="groove tabs-g" role="tablist"><span class="cap"></span>${M.TASKS.map((t) =>
         `<button role="tab" data-tab="${t}" data-v="${enc(t)}" aria-pressed="false" aria-selected="false">${M.TAB_NAME[t]}<span class="n"></span></button>`).join('')}</div>`;
     }
     for (const b of tabsEl.querySelectorAll('[data-tab]')) {
@@ -297,12 +300,16 @@
       if (nEl.textContent !== String(n)) nEl.textContent = n;
       b.setAttribute('aria-selected', String(b.dataset.tab === tab));
     }
-    if (!want.includes(tab)) show(want[0], false);
+    const work = Object.keys(counts).length > 0;
+    const first = M.TASKS.find((t) => counts[t]) || 'video';
+    if (!tab) show(first, false);
+    else if (work && !hadWork && !userTab && !counts[tab]) show(first);
     else Controls.syncGroove(tabsEl.querySelector('.groove'), tab);
+    hadWork = work;
   }
 
-  /** Switch tabs: the cap slides, the outgoing pane fades out and the new one fades in, shifted 8 px in the
-      direction of travel. */
+  /** Switch tabs: the cap slides; the outgoing pane fades out in 70 ms, then the new one comes in over 180 ms,
+      shifted 8 px in the direction of travel, so the two are never readable at once. */
   function show(task, animate = true) {
     if (task === tab) return;
     const from = tab;
@@ -316,28 +323,36 @@
     Controls.placeCaps(next.el);
     Controls.syncGroove(tabsEl.querySelector('.groove'), task);
     tabsEl.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === task)));
+    for (const p of Object.values(panes)) { p.anim?.cancel(); p.anim = null; }
+    for (const [t, p] of Object.entries(panes)) if (t !== task && t !== from) p.el.hidden = true;
     if (!prev || !animate || Motion.reduced) {
       if (prev) prev.el.hidden = true;
-      next.el.style.opacity = '';
-      next.el.style.transform = '';
       return;
     }
     prev.el.inert = true;
-    Motion.animate(1, 0, { response: 0.2, damping: 1, onUpdate: (x) => { prev.el.style.opacity = x; prev.el.style.transform = `translateX(${(1 - x) * -8 * dir}px)`; },
-      onDone: () => { if (tab !== from) { prev.el.hidden = true; prev.el.style.opacity = ''; prev.el.style.transform = ''; prev.el.inert = false; } } });
-    Motion.animate(0, 1, { preset: 'smooth', onUpdate: (x) => { next.el.style.opacity = x; next.el.style.transform = x < 1 ? `translateX(${(1 - x) * 8 * dir}px)` : ''; } });
+    prev.anim = prev.el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 70, easing: 'ease-out', fill: 'forwards' });
+    prev.anim.onfinish = () => { if (tab !== from) { prev.anim?.cancel(); prev.anim = null; prev.el.hidden = true; prev.el.inert = false; } };
+    next.anim = next.el.animate([{ opacity: 0, transform: `translateX(${8 * dir}px)` }, { opacity: 1, transform: 'none' }],
+      { duration: 180, delay: 60, easing: (smoothEasing ??= Motion.css('smooth').easing), fill: 'backwards' });
+    next.anim.onfinish = () => { next.anim = null; };
+  }
+
+  /** A typed number: "2,5" is 2.5, but "1,000" (groups of three after a comma, no other separator) is a thousand. */
+  function parseNum(text) {
+    const t = String(text).trim().replace(/\s+/g, '');
+    if (!t) return NaN;
+    return Number(/^\d{1,3}(,\d{3})+$/.test(t) ? t.replace(/,/g, '') : t.replace(',', '.'));
   }
 
   /** Invalid input springs back to the last good value with a short shake. */
   function commitWell(input) {
     const [sec, key] = input.dataset.well.split('.');
-    const v = Number(String(input.value).trim().replace(',', '.'));
-    if (!input.value.trim() || !isFinite(v) || v <= 0 || v > 100000) {
+    const rounded = Math.round(parseNum(input.value) * 100) / 100;
+    if (!(rounded > 0) || rounded > 100000) {
       input.value = fmtNum(cur(sec, key));
       Controls.shake(input.closest('.well'));
       return;
     }
-    const rounded = Math.round(v * 100) / 100;
     input.value = fmtNum(rounded);
     if (rounded !== cur(sec, key)) set(sec, key, rounded);
   }
@@ -376,7 +391,7 @@
     S.settings[sec][key] = value;
     sync();
     if (sec === 'output') Bar.update();
-    const saved = await S.api.save_settings({ [sec]: { [key]: value } });
+    const saved = await M.call('save_settings', { [sec]: { [key]: value } });
     if (saved) S.settings = saved;
     sync();
     App.settingsChanged();
@@ -385,7 +400,7 @@
   function onClick(e) {
     const t = e.target;
     const tabKey = t.closest('[data-tab]');
-    if (tabKey) { show(tabKey.dataset.tab); return; }
+    if (tabKey) { userTab = true; show(tabKey.dataset.tab); return; }
     const b = t.closest('button[data-set]');
     if (b && !b.disabled) {
       const [sec, key] = b.dataset.set.split('.');
@@ -427,7 +442,7 @@
 
   window.Panel = {
     init, sync, set,
-    setTab: (t) => { if (shown.includes(t)) show(t); },
+    setTab: (t) => { if (M.TASKS.includes(t)) { userTab = true; show(t); } },
     get tab() { return tab; },
   };
 })();

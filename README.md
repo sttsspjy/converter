@@ -45,9 +45,20 @@ Every file gets a sensible task, and each task has its own settings panel.
 
 **Images**: WebP, AVIF, JPG or PNG, with quality and maximum size.
 
-**And around it all:** before/after sizes for every file, estimates before you start, a queue that keeps the
-GPU busy with one video while several audio tracks encode in parallel, and output written next to the originals
-or to a folder you pick. Nothing is ever overwritten silently, and cancelled jobs leave no half-written files behind.
+**Compare before you share.** Every finished file has a **Compare** view: the same frame from the original and the
+result at full resolution, with a divider you drag across, zoom to 1:1 or 2×, and frame-by-frame stepping. Hold
+Space to flip between them. For music it's an instant A/B switch at the same moment of the song.
+
+**Copy and paste the result.** Select a finished file and press Ctrl+C (or the copy button): the converted file
+goes on the clipboard, ready to paste into Discord, a chat or a folder.
+
+**And around it all:** every file is drawn as a bar as long as its size, pressed down to the result as it
+converts. Estimates before you start, live progress in the taskbar button, drag to reorder the queue, and a queue
+that keeps the GPU busy with one video while several audio tracks encode in parallel. When something fails, it says
+why in plain words and offers the fix: *Retry on CPU* when another app is holding the GPU encoder, *Trim it* when a
+clip is too long for the size you asked for. Output goes next to the originals or to a folder you pick. Nothing is
+ever overwritten silently, and cancelled jobs leave no half-written files behind. Light and dark themes follow
+Windows.
 
 ## Where things live
 
@@ -80,8 +91,13 @@ Code map: `converter/tasks.py` holds what each task does, `converter/jobs.py` is
 `converter/fetch.py` downloads the tools, `converter/api.py` is what the UI calls, `converter/compare.py` and
 `converter/mediaserver.py` serve the before/after frames and media to the UI, `converter/winchrome.py` (title bar,
 taskbar progress, window placement) and `converter/clipboard.py` (copy the output as a file) talk to Windows, and
-`ui/` is plain HTML/CSS/JS with no build step. `dev/shoot.py` takes screenshots of the real window from a
-scripted scenario.
+`ui/` is plain HTML/CSS/JS with no build step (`ui/css/tokens.css` holds the colors and type, `ui/js/motion.js` the
+spring animations, `ui/js/compare.js` and `trim.js` the sheets).
+
+For working on the UI without the app: `.venv\Scripts\python dev\preview.py` serves `ui/` in a normal browser
+with a fake API (open `http://127.0.0.1:4310/?scene=queue`; the scenes are listed in `dev/mock_api.js`),
+`dev/snap.py` screenshots any scene in either theme with headless Edge and reports script errors, and
+`dev/shoot.py` drives the real window through a scripted scenario and screenshots it.
 
 ## License
 

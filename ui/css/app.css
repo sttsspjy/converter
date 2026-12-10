@@ -30,9 +30,14 @@
   box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair), var(--lift-2);
   transition: transform var(--dur-snappy) var(--spring-snappy), box-shadow .2s, background-color .15s, color .15s;
 }
+.key:hover { background: color-mix(in srgb, var(--cap), var(--ink) 6%); }
+/* Pressing goes down in 70 ms; letting go springs back on the transition above. */
+.key:active, .icon:active, .select:active {
+  transition-duration: 70ms; transition-timing-function: cubic-bezier(.2, .8, .3, 1);
+}
 .key:active { transform: scale(.96); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair); }
 .key .i { margin-left: -2px; color: var(--ink-2); }
-.key .kbd { font-weight: 450; font-size: 11.5px; color: var(--ink-3); margin-left: 2px; }
+.key .kbd { font-weight: 450; font-size: 11.5px; color: var(--ink-2); margin-left: 2px; }
 .key.small { height: 22px; padding: 0 8px; gap: 5px; font-size: 12px; border-radius: 6px; flex: none; }
 .key.small .i { width: 13px; height: 13px; }
 .key.flat { background: transparent; box-shadow: none; color: var(--ink-2); font-weight: 520; }
@@ -49,9 +54,11 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -1px 0 rgba(0, 0, 0, .06), 0 2.5px 0 var(--signal-edge),
     0 4px 10px light-dark(rgba(120, 80, 0, .25), rgba(0, 0, 0, .45));
 }
+.key.press:hover { background: #FFC93A; }
 .key.press:active { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), 0 .5px 0 var(--signal-edge), 0 1px 3px rgba(0, 0, 0, .3); }
-.key.press .kbd { font-weight: 520; font-size: 11.5px; color: inherit; opacity: .55; font-stretch: 100%; margin-left: 2px; }
-.key.press:disabled { background: var(--groove); color: var(--ink-3); opacity: 1; box-shadow: var(--well-shadow); }
+.key.press .kbd { font-weight: 520; font-size: 11.5px; color: inherit; opacity: .72; font-stretch: 100%; margin-left: 2px; }
+.key.press:disabled { background: var(--groove); color: var(--ink-2); opacity: 1; box-shadow: var(--well-shadow); }
+.key.press:disabled .kbd { display: none; }
 
 .icon {
   display: inline-grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 7px;
@@ -70,6 +77,7 @@
 
 /* ── strip: add keys, count, notices; it sits on the bed ───────────────── */
 .strip { grid-area: strip; display: flex; align-items: center; gap: 8px; height: var(--strip-h); padding: 0 18px; min-width: 0; }
+.strip.bare > .key:not(.flat) { visibility: hidden; }
 .strip .count { margin-left: 10px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .strip .spacer { flex: 1; }
 .update { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ink); font-weight: 560; white-space: nowrap; }
@@ -89,6 +97,21 @@
 .group .gname span { overflow: hidden; text-overflow: ellipsis; }
 .group .gname .i { color: var(--ink-3); }
 .group .gsum { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1000 auto; }
+/* An album: the cover and what happens to every track, said once; its tracks are compact rows under it. */
+.group.album {
+  display: grid; grid-template-columns: 72px minmax(0, 1fr); grid-template-rows: 22px 22px; gap: 0 14px; align-items: center;
+  padding: 14px 8px 6px 12px;
+}
+.group.album .cover {
+  grid-row: 1 / 3; justify-self: center; width: 44px; height: 44px; border-radius: 6px; overflow: hidden;
+  background: var(--groove); box-shadow: 0 0 0 1px var(--hair), var(--lift-1); display: grid; place-items: center; color: var(--ink-3);
+}
+.group.album .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.group.album .gname { grid-column: 2; grid-row: 1; margin-left: 0; font-size: 14px; }
+.group.album .gline { grid-column: 2; grid-row: 2; display: flex; align-items: center; gap: 12px; min-width: 0; color: var(--ink-2); }
+.group.album .gline .task { margin-left: -6px; flex: none; }
+.group.album .gline .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.group.album .gline .gsum { color: var(--ink-3); }
 
 .row {
   --row-bg: var(--bed);
@@ -108,12 +131,20 @@
 .queue:not(.reordering) .row:not(.sel):hover { --row-bg: var(--plate); background: var(--plate); }
 .queue:not(.reordering) .row:hover::before, .queue:not(.reordering) .row:hover + .row::before,
 .row.sel::before, .row.sel + .row::before, .row.lifted::before, .row.lifted + .row::before { display: none; }
-.row.sel { --row-bg: var(--sel); background: var(--sel); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair-2), var(--lift-2); }
-.row.lifted { --row-bg: var(--sel); z-index: 5; background: var(--sel); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair-2), var(--lift-3); }
+.row.sel { --row-bg: var(--cap); background: var(--cap); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair-2), var(--lift-2); }
+.row.lifted { --row-bg: var(--cap); z-index: 5; background: var(--cap); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair-2), var(--lift-3); }
+/* A selected row is a cap: its quiet text and its red step up a shade to keep AA on it (4.5:1). */
+.row:is(.sel, .lifted) { --ink-3: var(--ink-2); --danger: light-dark(#B02F1E, #FF7A68); }
 .row.stacked { z-index: 4; pointer-events: none; }
 .row.leaving { position: absolute; left: 0; right: 0; z-index: 0; pointer-events: none; }
 .row:focus { outline: none; }
-.row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.row:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink) 60%, transparent); outline-offset: -2px; }
+
+.row.compact { grid-template-rows: 20px 26px; padding-top: 6px; padding-bottom: 6px; }
+.row.compact .thumb { display: none; }      /* its column stays, so every slab starts on the same line */
+.row.compact:not(.has-line) .status { display: none; }
+.row.compact.has-line { grid-template-rows: 20px 26px auto; padding-bottom: 10px; }
+.row.compact.has-log { grid-template-rows: 20px 26px auto auto; }
 
 .grip { position: absolute; left: -1px; top: 50%; width: 12px; height: 22px; margin-top: -11px; color: var(--ink-3); opacity: 0; transition: opacity .15s; }
 .grip-i { width: 12px; height: 22px; fill: currentColor; display: block; }
@@ -121,7 +152,7 @@
 .stack-n {
   position: absolute; right: -6px; top: -8px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 7px;
   display: grid; place-items: center; background: var(--ink); color: var(--bed); font-size: 12px; font-weight: 680;
-  font-variant-numeric: tabular-nums; box-shadow: var(--lift-2);
+  box-shadow: var(--lift-2);
 }
 
 .thumb {
@@ -135,13 +166,17 @@
 .thumb.glyph .i { width: 20px; height: 20px; }
 .thumb .dur {
   position: absolute; right: 3px; bottom: 3px; padding: 1px 4px; border-radius: 4px;
-  background: rgba(10, 9, 8, .72); color: #F4F1EA; font-size: 10.5px; line-height: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+  background: rgba(10, 9, 8, .72); color: #F4F1EA; font-size: 10.5px; line-height: 13px; font-weight: 600;
 }
 
 .name { grid-area: name; display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
-.name b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; font-size: 14px; }
-.name .dir { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: 14px; font-weight: 450; }
-.name .spec { flex: 0 1000 auto; min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: 12px; }
+/* Priority when space runs out: the specs go first (they only take what's left), then the folder, then the name. */
+.name b { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; font-size: 14px; }
+.name .dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: 14px; font-weight: 450; }
+.name .spec { flex: 1 1 0; min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: 12px; }
+.name .spec .ink { color: var(--ink-2); }
+.name .spec .key.small { vertical-align: 1px; margin-right: 8px; }
+.name .spec .saved .link { color: var(--ink-2); }
 
 /* ── the slab ──────────────────────────────────────────────────────────────
    --orig: footprint (fraction of the lane), --done: how far the press has travelled, --ratio: output ÷ original.
@@ -169,14 +204,22 @@
   clip-path: inset(0 calc(100% - max(3px, min(1, var(--P)) * 100%)) 0 0 round 3px);
 }
 .lane .over {
-  left: var(--L); width: max(0px, calc(var(--L) * (min(var(--P), 1 / var(--orig, 1)) - 1)));
-  top: 8px; height: 12px; border-radius: 0 3px 3px 0;
-  background: linear-gradient(transparent calc(100% - 2px), var(--signal-edge) calc(100% - 2px)), var(--signal);
+  left: var(--L); width: clamp(8px, calc(var(--L) * (var(--P) - 1)), calc(100% - var(--L) + 12px));
+  top: 5px; height: 18px; border-radius: 0 4px 4px 0;
+  background: linear-gradient(var(--raw-hi) 0 1px, var(--raw) 1px calc(100% - 2px), var(--raw-lo) calc(100% - 2px));
 }
-.lane .over::after { content: ""; position: absolute; inset: 0 0 2px; background: var(--danger); mask: var(--hatch-dense) 0 0 / 1000px 20px no-repeat; }
-.lane .ram { top: 0; height: 26px; transform: translateX(calc(var(--P) * 100%)); transition: opacity .2s; }
-.lane .ram::before { content: ""; position: absolute; left: -1.5px; top: 1px; bottom: 1px; width: 3px; border-radius: 1.5px; background: var(--ink); }
-.lane .ram::after { content: ""; position: absolute; left: -4.5px; top: 0; width: 9px; height: 3px; border-radius: 1.5px; background: var(--ink); }
+.lane .over::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--danger); mask: var(--hatch-dense) 0 0 / 1000px 20px no-repeat; }
+/* The ram rides the end of the raw material: it starts at the end stop and travels down to the result. */
+.lane .ram { top: 0; height: 26px; transform: translateX(calc(min(1, var(--E)) * 100%)); transition: opacity .2s; }
+.lane .ram::before {
+  content: ""; position: absolute; left: -2px; top: 2px; bottom: 1px; width: 4px; border-radius: 1.5px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--signal), white 45%) 0 1px, var(--signal) 1px calc(100% - 1px), var(--signal-edge) calc(100% - 1px));
+  box-shadow: 0 0 0 .5px var(--signal-edge), 0 1px 2px light-dark(rgba(120, 80, 0, .3), rgba(0, 0, 0, .5));
+}
+.lane .ram::after {
+  content: ""; position: absolute; left: -5px; top: 0; width: 10px; height: 4px; border-radius: 2px;
+  background: var(--signal); box-shadow: inset 0 -1px 0 var(--signal-edge), 0 0 0 .5px var(--signal-edge);
+}
 .lane .cut {
   left: calc(var(--L) * var(--est, 1)); width: calc(var(--L) * (1 - var(--est, 1)));
   top: 5px; height: 16px; border-radius: 0 4px 4px 0;
@@ -184,7 +227,7 @@
 }
 .lane .score {
   left: calc(var(--L) * var(--est, 1) - 1px); width: 2px; top: 2px; height: 22px; border-radius: 1px;
-  background: var(--signal); box-shadow: 0 0 0 1px light-dark(rgba(120, 80, 0, .2), rgba(0, 0, 0, .4));
+  background: var(--ink-3);
 }
 .lane .stop { left: calc(var(--L) - 1px); width: 2px; top: 1px; height: 23px; border-radius: 1px; background: var(--stop); visibility: visible; }
 .freed {
@@ -198,9 +241,11 @@
 .lane.m-raw .raw, .lane.m-skip .raw { visibility: visible; }
 .lane.m-raw.has-est :is(.cut, .score) { visibility: visible; }
 .lane.m-press :is(.hollow, .raw, .pressed, .ram) { visibility: visible; }
-.lane.m-pressed :is(.hollow, .pressed, .ram), .lane.m-over :is(.pressed, .over, .ram) { visibility: visible; }
+.lane.m-pressed :is(.hollow, .pressed, .ram), .lane.m-over :is(.raw, .over, .ram) { visibility: visible; }
 .lane.m-pressed .ram, .lane.m-over .ram { opacity: 0; }
-.lane.m-over .stop { background: var(--ink); }
+.lane.m-over { overflow: visible; }      /* the largest file's overrun runs into the gap after the lane */
+.lane.m-over .raw { clip-path: inset(0 round 4px 0 0 4px); }
+.lane.m-over .stop { background: var(--ink); z-index: 1; }
 .lane:is(.m-failed, .m-dim) .raw { visibility: visible; opacity: .5; }
 .lane:is(.m-failed, .m-dim) .hollow { visibility: visible; }
 .lane.m-none .stop { left: 0; opacity: .6; }
@@ -213,10 +258,12 @@
 .big.loose { font-weight: 300; font-stretch: 122%; }
 .big.dense { font-weight: 740; font-stretch: 75%; }
 .big.dense .u { font-weight: 600; }
-.big.live { font-variant-numeric: tabular-nums; }
+/* Numbers that change while you watch keep still with tabular figures; their zeros are the plain (unslashed) one in a
+   box about a figure wide (see Model.digits). */
+.big.live, .sub.live, .totals .big, #setup-count { font-variant-numeric: tabular-nums; }
+.z { display: inline-block; width: .97ch; text-align: center; font-style: normal; font-variant-numeric: proportional-nums; }
 .big.dim { color: var(--ink-3); }
 .sub { font-size: 12px; line-height: 16px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.sub.live { font-variant-numeric: tabular-nums; }
 .sub.over { color: var(--danger); }
 
 .actions { grid-area: actions; align-self: stretch; display: flex; align-items: center; justify-content: flex-end; }
@@ -228,7 +275,7 @@
 .status .faint { flex-shrink: 1000; color: var(--ink-3); }
 .status .ink { color: var(--ink); }
 .status .err { color: var(--danger); font-weight: 520; }
-.status .warn { color: var(--ink); white-space: normal; flex: 0 1 auto; text-wrap: pretty; }
+.status .warn { color: var(--ink); white-space: normal; flex: 1 1 100%; text-wrap: pretty; }
 .status .trimmed { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); }
 .status .trimmed .i { width: 13px; height: 13px; color: var(--ink-3); }
 .status .saved { display: inline-flex; gap: 5px; min-width: 0; flex: 0 1 auto; }
@@ -279,11 +326,15 @@ button.task:hover, button.task[aria-expanded="true"] { background: var(--hair); 
 .fetch-line { display: flex; justify-content: space-between; gap: 16px; color: var(--ink-2); font-size: 12.5px; }
 .fetch-line b { color: var(--ink); font-weight: 600; }
 
-/* A file dragged over the window: a signal edge lines the bed. */
-.dropedge {
-  grid-row: 1 / 3; grid-column: 1; pointer-events: none; z-index: 3; opacity: 0;
-  box-shadow: inset 0 0 0 2px var(--signal);
+/* Files dragged over a list: an empty footprint extrudes at its end, where they'll land. */
+.ghost {
+  display: grid; grid-template-columns: 72px minmax(0, 1fr); grid-template-rows: 20px 26px; column-gap: 14px; align-content: start;
+  padding: 11px 8px 0 12px; overflow: hidden; pointer-events: none; height: 0;
 }
+.ghost .gtext { grid-column: 2; font-weight: 600; font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ghost .lane { grid-column: 2; grid-row: 2; }
+.ghost .lane .hollow { visibility: visible; clip-path: none; border-radius: 4px; }
+.ghost .lane .stop { opacity: .8; }
 
 /* ── the settings plate ────────────────────────────────────────────────── */
 .panel {
@@ -316,7 +367,7 @@ button.task:hover, button.task[aria-expanded="true"] { background: var(--hair); 
   box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 .5px var(--hair-2), 0 1px 2px light-dark(rgba(40, 30, 10, .18), rgba(0, 0, 0, .5));
 }
 .groove.tabs-g > button { height: 32px; font-size: 13.5px; font-weight: 580; }
-.groove.tabs-g > button .n { margin-left: 5px; color: var(--ink-3); font-weight: 520; font-size: 12px; font-variant-numeric: tabular-nums; }
+.groove.tabs-g > button .n { margin-left: 5px; color: var(--ink-3); font-weight: 520; font-size: 12px; }
 .groove.tabs-g > button[aria-pressed="true"] .n { color: var(--ink-2); }
 .groove.stack { flex-direction: column; }
 .groove.stack > .cap { left: 2px; right: 2px; top: 0; bottom: auto; width: auto; height: 0; }
@@ -336,7 +387,7 @@ button.task:hover, button.task[aria-expanded="true"] { background: var(--hair); 
   display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px;
   background: var(--groove); box-shadow: var(--well-shadow);
 }
-.well input { width: 52px; border: 0; padding: 0; background: transparent; text-align: right; font-weight: 620; font-variant-numeric: tabular-nums; outline: none; user-select: text; }
+.well input { width: 52px; border: 0; padding: 0; background: transparent; text-align: right; font-weight: 620; outline: none; user-select: text; }
 .well:focus-within { box-shadow: var(--well-shadow), 0 0 0 2px var(--focus); }
 .well .unit { color: var(--ink-2); }
 .inline { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--ink-2); }
@@ -417,13 +468,12 @@ button.task:hover, button.task[aria-expanded="true"] { background: var(--hair); 
 .select .pre { display: none; color: var(--ink-2); font-weight: 450; }
 .select.path { max-width: 240px; flex: 0 1 auto; }
 .select.path > .i { width: 14px; height: 14px; }
-.select.path span { overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; min-width: 0; }
+.select.path span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .select.path.unset span { color: var(--ink-2); }
 .totals { display: flex; flex-direction: column; align-items: flex-end; text-align: right; white-space: nowrap; min-width: 0; }
 .totals .big { font-size: 19px; line-height: 22px; }
 .totals .big .u { font-size: 12px; }
 .totals .big em { font-style: normal; font-weight: 450; font-stretch: 100%; font-size: 13px; color: var(--ink-2); margin-left: 6px; letter-spacing: 0; }
-.totals .sub { font-variant-numeric: tabular-nums; }
 
 @container bar (max-width: 1000px) {
   .dest .conflict-lbl { display: none; }
@@ -446,6 +496,7 @@ button.task:hover, button.task[aria-expanded="true"] { background: var(--hair); 
 .toast > .i { color: var(--signal); }
 .toast .msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toast .key { height: 26px; margin: -3px -6px -3px 4px; background: color-mix(in srgb, var(--bed) 14%, transparent); color: var(--bed); box-shadow: none; }
+.toast .key:hover { background: color-mix(in srgb, var(--bed) 24%, transparent); }
 
 /* ── menu: a small plate of choices ────────────────────────────────────── */
 .menu {
@@ -468,6 +519,7 @@ button.task:hover, button.task[aria-expanded="true"] { background: var(--hair); 
   .row { grid-template-columns: 72px minmax(0, 1fr) 112px 84px; column-gap: 12px; }
   .row + .row::before { left: 96px; }
   .group { padding-left: 96px; }
+  .group.album, .ghost { column-gap: 12px; }
   .empty { padding-left: 96px; }
   .name .spec { display: none; }
   .pane { padding: 2px 6px 20px 14px; }

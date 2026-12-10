@@ -120,7 +120,7 @@
     const t = { all, ready: [], queued: [], running: [], done: [], active: [], startable: [], live: 0, bytes: 0, saved: 0, converted: 0 };
     for (const j of all) {
       if (j.status !== 'unsupported') { t.live++; t.bytes += size(j) || 0; }
-      if (j.status === 'ready') { t.ready.push(j); if (!problem(j) && j.task) t.startable.push(j); }
+      if (j.status === 'ready') { t.ready.push(j); if (!problem(j) && j.task && j.info) t.startable.push(j); }
       if (j.status === 'queued') t.queued.push(j);
       if (j.status === 'running') t.running.push(j);
       if (ACTIVE.has(j.status)) t.active.push(j);
@@ -132,8 +132,22 @@
     return t;
   }
 
+  /** A number that changes while you watch, as HTML for an element with tabular figures: Mona Sans's tabular zero is
+      slashed at text sizes, so each zero is the plain one, set in a box about a tabular figure wide. */
+  const digits = (s) => U.esc(s).replace(/0/g, '<i class="z">0</i>');
+
+  /** A backend call made on the user's behalf: a rejection is logged, reported in a toast and resolves to undefined.
+      Background calls (poll, preview, tools_info) handle their own failures and retry. */
+  async function call(name, ...args) {
+    try { return await S.api[name](...args); } catch (e) {
+      console.error(`api.${name}`, e);
+      window.App?.toast('That didn’t work. Try again.', { icon: 'alert' });
+      return undefined;
+    }
+  }
+
   window.Model = {
-    S, ACTIVE, TASKS, TAB_NAME, TASK_ICON,
+    S, ACTIVE, TASKS, TAB_NAME, TASK_ICON, digits, call,
     job, jobs, taskLabel, size, specParts, phrase, plan, summary, estimate, problem,
     canTrim, canMove, canCompare, fileName, skipped, ratio, relDir, trimText, retryText, stageText, gpuName, delta, tally,
   };

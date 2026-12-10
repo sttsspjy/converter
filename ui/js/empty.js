@@ -1,5 +1,5 @@
 /* The bed with nothing on it. The empty state shows three hatched footprints (the empty press) with the headline and
-   the add keys; while files are dragged over the window the footprints fill with raw material. The first-run state
+   the add keys (the strip's give way to them); while files are dragged over the window the footprints fill with raw material. The first-run state
    replaces it while ffmpeg is missing: one footprint that fills as the download arrives. */
 'use strict';
 (() => {
@@ -63,7 +63,8 @@
       // "38.2 of 91.6 MB", with both units only when they differ
       const a = U.bytesParts(c.done);
       const b = U.bytesParts(c.total);
-      el.count.textContent = a.unit === b.unit ? `${a.value} of ${b.value} ${b.unit}` : `${U.bytes(c.done)} of ${U.bytes(c.total)}`;
+      const text = a.unit === b.unit ? `${a.value} of ${b.value} ${b.unit}` : `${U.bytes(c.done)} of ${U.bytes(c.total)}`;
+      if (el.count._t !== text) { el.count._t = text; el.count.innerHTML = M.digits(text); }
     }
     const p = fetching && c.total ? Math.min(1, c.done / c.total) : 0;
     if (!got) got = Motion.value(p).on((v) => el.print.style.setProperty('--got', v.toFixed(4)));
@@ -71,9 +72,9 @@
   }
 
   /** A drag of files over the window: the empty footprints fill with raw material, staggered 40 ms. */
-  function dragOver(on) {
+  function dragOver(on, text = 'Drop to add') {
     if (!el.empty) return;
-    el.title.textContent = on ? 'Drop to add' : 'Drop files to make them smaller';
+    el.title.textContent = on ? text : 'Drop files to make them smaller';
     fill.forEach((s, i) => {
       clearTimeout(s._t);
       s._t = setTimeout(() => s.to(on ? 1 : 0, 'smooth'), on ? i * 40 : 0);
@@ -95,11 +96,11 @@
     fill = U.$$('#empty .lane').map((lane) => Motion.value(0).on((v) => lane.style.setProperty('--fill', v.toFixed(4))));
     U.$$('[data-add]').forEach((b) => { b.onclick = () => (b.dataset.add === 'folder' ? App.addFolder() : App.addFiles()); });
     el.go.onclick = download;
-    el.cancel.onclick = () => S.api.cancel_fetch();
+    el.cancel.onclick = () => M.call('cancel_fetch');
     $('about-version').textContent = `Converter ${S.version}`;
     const repo = $('about-repo');
     repo.textContent = `github.com/${S.repo}`;
-    repo.onclick = () => S.api.open_url(`https://github.com/${S.repo}`);
+    repo.onclick = () => M.call('open_url', `https://github.com/${S.repo}`);
     update();
   }
 

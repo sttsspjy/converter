@@ -1,12 +1,12 @@
-/* The queue: the list of rows on the bed. Creates, patches, orders and removes rows from polls; draws album group
-   lines; owns selection and the row keyboard; glides running rows between polls; runs the finish payoffs one at a
-   time. Drag to reorder lives in reorder.js. */
+/* The queue: the list of rows on the bed. Creates, patches, orders and removes rows from polls; draws folder and
+   album group lines; owns selection and the row keyboard; glides running rows between polls; runs the finish payoffs
+   one at a time; shows where dragged-in files will land. Drag to reorder lives in reorder.js. */
 'use strict';
 (() => {
   const M = Model;
   const S = M.S;
   const rows = new Map();          // id → Row
-  const groups = new Map();        // key → <li class="group">
+  const groups = new Set();        // <li class="group"> lines in the list
   const sel = new Set();
   const regrouped = new Set();     // rows that joined or left a group line, so their folder prefix changes
   let anchor = null;               // where Shift+click ranges start
@@ -115,15 +115,19 @@
         else r.el.remove();
       });
       seq.forEach((n) => list.appendChild(n));
-      for (const [key, g] of groups) if (!seq.includes(g)) { g.remove(); groups.delete(key); }
+      if (ghost?.el.isConnected) list.appendChild(ghost.el);      // the drop footprint stays last
+      for (const g of groups) if (!seq.includes(g)) { g.remove(); groups.delete(g); }
     };
     if (animate) Motion.flip(stay, mutate, 'smooth');
     else mutate();
+    patchGroups();
   }
 
-  /** The list's nodes in order: each run of two or more consecutive rows from the same folder gets a group line. */
+  /** The list's nodes in order: each run of two or more consecutive rows from the same folder gets a group line. A
+      run of audio files is an album: its tracks are compact rows and the line carries the cover and the task. */
   function sequence() {
     const seq = [];
+    const used = new Set();
     const js = M.jobs();
     for (let i = 0; i < js.length;) {
       const dir = js[i].rel_dir;
@@ -131,11 +135,12 @@
       if (dir) while (k + 1 < js.length && js[k + 1].rel_dir === dir) k++;
       const run = js.slice(i, k + 1);
       const grouped = !!dir && run.length > 1;
-      if (grouped) seq.push(groupLine(`${dir}\n${run[0].id}`, run));
+      const album = grouped && run.every((j) => j.kind === 'audio');
+      if (grouped) seq.push(groupLine(dir, run, album, used));
       for (const j of run) {
         const r = rows.get(j.id);
         if (!r) continue;
-        if (r.inGroup !== grouped) { r.inGroup = grouped; r.cache.dir = null; regrouped.add(r.id); }
+        if (r.inGroup !== grouped || r.compact !== album) { r.inGroup = grouped; r.compact = album; r.cache.dir = r.cache.spec = null; regrouped.add(r.id); }
         seq.push(r.el);
       }
       i = k + 1;
@@ -143,22 +148,34 @@
     return seq;
   }
 
-  function groupLine(key, members) {
-    let g = groups.get(key);
-    if (!g) {
-      g = U.el('<li class="group" aria-hidden="true"><span class="gname"></span><span class="gsum"></span></li>');
-      groups.set(key, g);
+  /** The line for a run of rows from `dir`: the one already showing any of them (so reordering tracks keeps it), or a
+      new one. */
+  function groupLine(dir, members, album, used) {
+    const ids = members.map((j) => j.id);
+    let g = [...groups].find((x) => !used.has(x) && x._dir === dir && x._members.some((id) => ids.includes(id)));
+    if (!g || g._album !== album) {
+      const el = U.el(album
+        ? '<li class="group album" aria-hidden="true"><span class="cover"></span><span class="gname"></span><span class="gline"></span></li>'
+        : '<li class="group" aria-hidden="true"><span class="gname"></span><span class="gsum"></span></li>');
+      if (g) { g.replaceWith(el); groups.delete(g); }
+      g = el;
+      g._album = album;
+      g._dir = dir;
+      groups.add(g);
     }
-    g._members = members.map((j) => j.id);
+    used.add(g);
+    g._members = ids;
     return g;
   }
 
-  /** "3 tracks, 92.3 MB, about 12.7 MB as Opus" */
+  const put = (g, k, el, html) => { if (g[k] !== html) { g[k] = html; el.innerHTML = html; } };
+
+  /** Folder: "3 files, 92.3 MB, about 12.7 MB". Album: the cover, then "Convert audio  Opus 128 kbps  4 tracks,
+      92.3 MB, about 12.7 MB", the task said once for every track (when they share it). */
   function patchGroups() {
-    for (const g of groups.values()) {
+    for (const g of groups) {
       const js = g._members.map((id) => S.jobs.get(id)).filter(Boolean);
       if (!js.length) continue;
-      const audio = js.every((j) => j.kind === 'audio');
       const total = js.reduce((a, j) => a + (M.size(j) || 0), 0);
       let after = 0;
       let known = true;
@@ -167,12 +184,52 @@
         if (v == null) known = false; else after += v;
       }
       const allDone = js.every((j) => j.status === 'done' && j.out_size != null);
-      const fmt = audio && js.every((j) => j.task === 'audio') ? { opus: 'Opus', mp3: 'MP3', aac: 'AAC', flac: 'FLAC' }[S.settings.audio.format] : '';
-      let sum = `${U.plural(js.length, audio ? 'track' : 'file')}, ${U.bytes(total)}`;
-      if (known && after) sum += allDone ? `, now ${U.bytes(after)}` : `, about ${U.bytes(after)}${fmt ? ` as ${fmt}` : ''}`;
-      const name = `${Icons[audio ? 'album' : 'folder']}<span>${U.esc(M.relDir(js[0]))}</span>`;
-      if (g._name !== name) { g._name = name; g.firstChild.innerHTML = name; }
-      if (g.lastChild.textContent !== sum) g.lastChild.textContent = sum;
+      let sum = `${U.plural(js.length, g._album ? 'track' : 'file')}, ${U.bytes(total)}`;
+      if (known && after) sum += allDone ? `, now ${U.bytes(after)}` : `, about ${U.bytes(after)}`;
+      const dir = U.esc(M.relDir(js[0]));
+      if (!g._album) {
+        put(g, '_name', g.firstChild, `${Icons.folder}<span>${dir}</span>`);
+        if (g.lastChild.textContent !== sum) g.lastChild.textContent = sum;
+        continue;
+      }
+      const art = js.find((j) => j.thumb);
+      put(g, '_cover', g.querySelector('.cover'), art ? `<img src="${art.thumb}" alt="" draggable="false">` : Icons.album);
+      put(g, '_name', g.querySelector('.gname'), `<span>${dir}</span>`);
+      const one = (f) => { const v = new Set(js.map(f)); return v.size === 1 ? [...v][0] : ''; };
+      const label = one((j) => M.taskLabel(j.kind, j.task));
+      const summary = one((j) => M.summary(j));
+      const task = label ? `<span class="task">${Icons[M.TASK_ICON[js[0].task]] || ''}${label}</span>` : '';
+      put(g, '_line', g.querySelector('.gline'), task + (summary ? `<span class="t">${U.esc(summary)}</span>` : '') + `<span class="gsum">${U.esc(sum)}</span>`);
+    }
+  }
+
+  // ── files dragged over the list: an empty footprint extrudes at its end, where they'll land ──
+  // When the list is scrolled near its end, it stays pinned there while the footprint grows, so it's in view; from
+  // further up nothing scrolls (the whole window takes the drop anyway).
+  let ghost = null;
+  const GHOST_H = 68;
+  function dropHint(on, text) {
+    if (on && S.order.length) {
+      if (!ghost) {
+        const el = U.el('<li class="ghost" aria-hidden="true"><span class="gtext"></span><div class="lane"><i class="hollow"></i><i class="stop"></i></div></li>');
+        const lane = el.querySelector('.lane');
+        ghost = { el, pin: false };
+        ghost.s = Motion.value(0).on((x) => {
+          el.style.height = `${(Math.max(0, x) * GHOST_H).toFixed(2)}px`;
+          el.style.opacity = Math.min(1, Math.max(0, x) * 1.6).toFixed(3);
+          lane.style.setProperty('--orig', (Math.max(0, x) * 0.58).toFixed(4));
+          if (ghost.pin) scroller.scrollTop = scroller.scrollHeight;
+        });
+        ghost.s.set(0);
+      }
+      ghost.el.querySelector('.gtext').textContent = text;
+      if (!ghost.el.isConnected) list.appendChild(ghost.el);
+      ghost.pin = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 140;
+      ghost.s.to(1, 'smooth');
+    } else if (ghost) {
+      const g = ghost;
+      g.pin = false;
+      g.s.to(0, 'smooth').done().then(() => { if (g.s.target === 0) g.el.remove(); });
     }
   }
 
@@ -230,23 +287,31 @@
     const el = e.target.closest('.row');
     if (!el || e.target.closest('button, .log-wrap')) return;
     const j = S.jobs.get(el.dataset.id);
-    if (j?.out) S.api.reveal(j.out);
+    if (j?.out) reveal(j);
+  }
+
+  async function reveal(j) {
+    if (await M.call('reveal', j.out) === false) App.toast('Couldn’t show it. The file may have moved.', { icon: 'alert' });
+  }
+  async function openFile(j) {
+    if (await M.call('open_path', j.out) !== false) return;
+    const ext = (M.fileName(j.out).match(/\.([^.]+)$/) || [])[1];
+    App.toast(ext ? `Windows has no app for .${ext.toLowerCase()} files.` : 'Windows couldn’t open it.', { icon: 'alert' });
   }
 
   // ── row actions ───────────────────────────────────────────────────────────
   async function rowAction(act, id, btn) {
-    const api = S.api;
     const j = S.jobs.get(id);
     if (!j) return;
     switch (act) {
-      case 'remove': api.remove([id]); break;
-      case 'cancel': api.cancel([id]); break;
-      case 'retry': api.start([id]); break;
-      case 'cpu': api.start([id], { encoder: 'cpu' }); break;
+      case 'remove': M.call('remove', [id]); break;
+      case 'cancel': M.call('cancel', [id]); break;
+      case 'retry': M.call('start', [id]); break;
+      case 'cpu': M.call('start', [id], { encoder: 'cpu' }); break;
       case 'trim': window.Sheets?.openTrim(id); break;
       case 'compare': window.Sheets?.openCompare(id); break;
-      case 'open': api.open_path(j.out); break;
-      case 'reveal': api.reveal(j.out); break;
+      case 'open': openFile(j); break;
+      case 'reveal': reveal(j); break;
       case 'copy': copyFile(id); break;
       case 'allow': Panel.set('video', 'target_mb', Number(btn.dataset.mb)); break;
       case 'gpu': Panel.set('video', 'encoder', 'gpu'); break;
@@ -255,7 +320,7 @@
         Menu.show(btn, {
           label: 'What to do with this file', value: j.task,
           items: j.tasks.map((t) => ({ value: t, label: M.taskLabel(j.kind, t), icon: M.TASK_ICON[t] })),
-          onPick: (t) => { if (t !== j.task) api.set_task(id, t); },
+          onPick: (t) => { if (t !== j.task) M.call('set_task', id, t); },
         });
         break;
       case 'log': {
@@ -265,12 +330,12 @@
         r.patchText(j, r.mode);
         break;
       }
-      case 'copylog': copyText(j.log).then((ok) => App.toast(ok ? 'Copied the ffmpeg output.' : 'Couldn’t reach the clipboard.')); break;
+      case 'copylog': copyText(btn.closest('.log-wrap').querySelector('.log').textContent).then((ok) => App.toast(ok ? 'Copied the ffmpeg output.' : 'Couldn’t reach the clipboard.')); break;
     }
   }
 
   async function copyFile(id) {
-    const ok = await S.api.copy_file(id);
+    const ok = await M.call('copy_file', id);
     App.toast(ok ? 'Copied. Paste it into Discord or a folder.' : 'Couldn’t copy it. The file may have moved.', { icon: ok ? 'check' : 'alert' });
   }
 
@@ -291,6 +356,10 @@
     const ids = selected();
     const k = e.key;
     const ctrl = e.ctrlKey || e.metaKey;
+    // Enter and the arrows belong to whatever has focus; the list takes them only from a row, itself or nothing.
+    const t = e.target;
+    const onList = t === document.body || t === document.documentElement || t === list || !!t?.classList?.contains('row');
+    if ((k === 'Enter' || k === 'ArrowDown' || k === 'ArrowUp') && !onList) return false;
     if (ctrl && k.toLowerCase() === 'a') { select(S.order, { focus: false }); return true; }
     if (k === 'Escape' && ids.length) { select([], { focus: false }); return true; }
     if (k === 'ArrowDown' || k === 'ArrowUp') {
@@ -302,7 +371,7 @@
       return true;
     }
     if (!ids.length) return false;
-    if (k === 'Delete') { S.api.remove(ids); return true; }
+    if (k === 'Delete') { M.call('remove', ids); return true; }
     if (k === 'Enter' && !ctrl) {
       const j = S.jobs.get(ids[ids.length - 1]);
       if (M.canCompare(j)) window.Sheets?.openCompare(j.id);
@@ -329,7 +398,7 @@
   }
 
   window.Queue = {
-    init, sync, onKey, select, selected,
+    init, sync, onKey, select, selected, dropHint,
     row: (id) => rows.get(id),
     isLanding: (id) => landing.has(id),
     get empty() { return !S.order.length; },
