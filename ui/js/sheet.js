@@ -143,44 +143,62 @@
     return g;
   }
 
-  /** Lazily loaded, cached filmstrip tiles: `src(t)` returns an image URL (or a promise of one) for time t. */
-  function filmstrip(box, { count, duration, src, aspect = 16 / 9 }) {
+  /** A strip of small frames across the duration, drawn into canvases as they arrive.
+      Tiles come from `grab(t)` (anything drawImage takes, such as a <video> just seeked to t; one at a time) or
+      `src(t)` (an image URL or data URI; `workers` at a time). With both, `src` is the fallback: it takes over the
+      tiles left when `grab` throws. */
+  function filmstrip(box, { count, duration, src, grab, workers = 1, aspect = 16 / 9 }) {
     box.innerHTML = '';
     const tiles = [];
     for (let i = 0; i < count; i++) { const c = document.createElement('canvas'); box.append(c); tiles.push(c); }
+    const queue = tiles.map((_, i) => i);
     let stopped = false;
     let paused = null;
     let resume = null;
     const dpr = Math.min(2, devicePixelRatio || 1);
-    async function draw(i) {
+    const at = (i) => duration * (i + 0.5) / count;
+    function paint(i, pic) {
+      const nw = pic.naturalWidth || pic.videoWidth || pic.width;
+      const nh = pic.naturalHeight || pic.videoHeight || pic.height;
+      if (!nw || !nh) return;
       const c = tiles[i];
       const h = Math.round((box.clientHeight || 40) * dpr);
       const w = Math.max(1, Math.round((box.clientWidth / count || h * aspect) * dpr));
-      const t = duration * (i + 0.5) / count;
-      const url = await src(t);
+      c.width = w; c.height = h;
+      const g = c.getContext('2d');
+      // cover: fill the tile, crop the rest
+      const s = Math.max(w / nw, h / nh);
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(pic, (w - nw * s) / 2, (h - nh * s) / 2, nw * s, nh * s);
+      c.classList.add('in');
+    }
+    async function fromSrc(i) {
+      const url = await src(at(i));
       if (!url || stopped) return;
       const img = new Image();
       img.decoding = 'async';
       img.src = url;
       await img.decode();
-      if (stopped) return;
-      c.width = w; c.height = h;
-      const g = c.getContext('2d');
-      // cover: fill the tile, crop the rest
-      const s = Math.max(w / img.naturalWidth, h / img.naturalHeight);
-      const dw = img.naturalWidth * s;
-      const dh = img.naturalHeight * s;
-      g.imageSmoothingQuality = 'high';
-      g.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-      c.classList.add('in');
+      if (!stopped) paint(i, img);
     }
-    (async () => {
-      for (let i = 0; i < count && !stopped; i++) {
+    async function worker(viaGrab) {
+      while (!stopped && queue.length) {
         if (paused) await paused;
-        if (stopped) return;
-        try { await draw(i); } catch { /* a missing tile just stays dark */ }
+        if (stopped || !queue.length) return;
+        const i = queue.shift();
+        if (viaGrab) {
+          let pic;
+          try { pic = await grab(at(i)); } catch { queue.unshift(i); return; }   // leave it to the others
+          if (pic && !stopped) paint(i, pic);
+        } else {
+          try { await fromSrc(i); } catch { /* a missing tile just stays dark */ }
+        }
       }
-    })();
+    }
+    // the grabber is far cheaper, so it takes every tile; the server's frames only cover what it couldn't
+    const fromSrcAll = () => { if (src) for (let k = 0; k < Math.max(1, workers); k++) worker(false); };
+    if (grab) worker(true).then(() => { if (!stopped && queue.length) fromSrcAll(); });
+    else fromSrcAll();
     return {
       stop() { stopped = true; resume?.(); },
       /** Hold back while something more important loads (the main frames). */
@@ -190,6 +208,51 @@
       },
     };
   }
+
+  /** Frames from a hidden <video> of `url` (a string or a promise of one), seeked to each time asked: cheap filmstrip
+      tiles with no server work. `grab(t)` resolves to the video showing t + offset, or throws if it can't play. */
+  function videoGrabber(url, offset = 0) {
+    let v = null;
+    let dead = false;
+    let released = false;
+    const once = (evs, ms) => new Promise((res, rej) => {
+      const el = v;   // release() may drop v while this waits
+      const on = {};
+      const done = (ok, e) => { clearTimeout(tm); for (const ev of [...evs, 'error']) el.removeEventListener(ev, on[ev]); ok ? res() : rej(e || new Error('video')); };
+      for (const ev of evs) on[ev] = () => done(true);
+      on.error = (e) => done(false, e);
+      for (const ev of [...evs, 'error']) el.addEventListener(ev, on[ev]);
+      const tm = setTimeout(() => done(false, new Error('timeout')), ms);
+    });
+    return {
+      async grab(t) {
+        if (dead || released) throw new Error('no video');
+        try {
+          if (!v) {
+            const u = await url;
+            if (!u || released) throw new Error('no url');
+            v = document.createElement('video');
+            v.muted = true;
+            v.preload = 'auto';
+            v.src = u;
+          }
+          if (v.readyState < 1) await once(['loadedmetadata'], 10000);
+          if (released) throw new Error('released');
+          v.currentTime = Math.min(t + offset, Math.max(0, (v.duration || Infinity) - 0.05));
+          await once(['seeked'], 10000);
+          if (released) throw new Error('released');
+          if (v.readyState < 2) await once(['loadeddata', 'canplay'], 5000);
+          if (released) throw new Error('released');
+          return v;
+        } catch (e) { dead = true; throw e; }
+      },
+      get used() { return !!v && !dead; },
+      release() { released = true; if (v) { v.removeAttribute('src'); v.load(); v = null; } },
+    };
+  }
+
+  /** Digits in fixed cells, so a moving clock keeps still without tabular figures (their zero is slashed). */
+  const digits = (str) => U.esc(String(str)).replace(/\d/g, (d) => `<i class="sh-dg">${d}</i>`);
 
   // ── the presenter ────────────────────────────────────────────────────────────────────────────────
   let scrim = null;
@@ -365,6 +428,8 @@
 
   // ── keys and focus ───────────────────────────────────────────────────────────────────────────────
   const typing = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+  /** Whether the focused element does something with Space itself (a key, a link, a choice): sheets leave it alone. */
+  const ownsSpace = (el) => !!el?.closest?.('button, a[href], select, summary, input, textarea, [contenteditable], [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="option"], [role="menuitem"]');
   function focusables() {
     return [...sheet.querySelectorAll('button, input, [tabindex]:not([tabindex="-1"]), a[href], video[controls]')]
       .filter((el) => !el.disabled && el.offsetParent !== null && !el.closest('[hidden], [inert]'));
@@ -402,7 +467,7 @@
     present,
     close: () => close(),
     isOpen: () => state === 'open',
-    ui: { icon, key, num, pct, weighing, groove, filmstrip, api, call, job, toast, targetMb, typing },
+    ui: { digits, ownsSpace, videoGrabber, icon, key, num, pct, weighing, groove, filmstrip, api, call, job, toast, targetMb, typing },
   });
   /** The spec of the open sheet (null while closed or closing). */
   Object.defineProperty(Sheets, 'current', { get: () => (state === 'open' ? cur : null), configurable: true });

@@ -34,11 +34,12 @@
     T.cursor = T.a;
 
     const body = U.el(`<div class="trim" style="display:flex;flex-direction:column;flex:1;min-height:0">
-      <div class="tr-stage">
+      <div class="tr-stage cold">
         <video preload="auto" playsinline disablepictureinpicture disableremoteplayback></video>
         <img alt="" hidden>
-        <div class="tr-ctl"><button type="button" class="pp" aria-label="Play (Space)" title="Play (Space)">${S.icon('play', 'play')}</button><span class="now">0:00.0</span></div>
-        <div class="cmp-note">Loading the video…</div>
+        <div class="tr-ph"><img alt=""></div>
+        <div class="tr-ctl"><button type="button" class="pp" aria-label="Play (Space)" title="Play (Space)">${S.icon('play', 'play')}</button><span class="now">${S.digits('0:00.0')}</span></div>
+        <div class="cmp-tag wait" role="status">Loading the video…</div>
       </div>
       <div class="tr-rail">
         <div class="tr-track" title="Click to move the nearest handle here">
@@ -68,11 +69,13 @@
     </div>`);
     const $ = (s) => body.querySelector(s);
     const video = $('video');
-    const still = $('.tr-stage img');
+    const still = $('.tr-stage > img');
+    const stageEl = $('.tr-stage');
+    const ph = $('.tr-ph');
     const ctl = $('.tr-ctl');
     const pp = $('.tr-ctl .pp');
     const nowEl = $('.tr-ctl .now');
-    const note = $('.tr-stage .cmp-note');
+    const waitTag = $('.tr-stage .cmp-tag.wait');
     const rail = $('.tr-rail');
     const trackEl = $('.tr-track');
     const filmEl = $('.tr-film');
@@ -84,7 +87,10 @@
     const lenEl = $('.tr-fields .len');
     const applyBtn = $('[data-act="apply"]');
     const wholeBtn = $('[data-act="whole"]');
-    note.classList.add('show');
+    // until the first frame shows: the job's thumbnail, softened, over the (still empty) video
+    if (j.thumb) ph.firstElementChild.src = j.thumb;
+    else ph.hidden = true;
+    const ready = () => { if (stageEl.classList.contains('cold')) { stageEl.classList.remove('cold'); setTimeout(() => ph.remove(), 400); } };
 
     // ── the handles: springs in fractions of the duration, feeding --a/--b on the rail ──
     const fa = Motion.value(T.a / dur);
@@ -96,7 +102,7 @@
       if (document.activeElement !== inA) inA.value = U.clock(T.a);
       if (document.activeElement !== inB) inB.value = U.clock(T.b);
       const whole = T.a <= 0.05 && T.b >= dur - 0.05;
-      lenEl.innerHTML = whole ? `Keeping all <b>${total}</b>` : `Keeping <b>${U.clock(T.b - T.a)}</b> of ${total}`;
+      lenEl.innerHTML = whole ? `Keeping all <b>${total}</b>` : `Keeping <b>${S.digits(U.clock(T.b - T.a))}</b> of ${total}`;
       wholeBtn.disabled = whole;
       for (const [h, v, l] of [[hA, T.a, 'Start'], [hB, T.b, 'End']]) {
         h.setAttribute('aria-valuemin', '0');
@@ -134,7 +140,7 @@
       video.hidden = true;
       still.hidden = false;
       ctl.classList.add('frames');
-      note.textContent = 'This video can’t play here, so you see still frames.';
+      waitTag.textContent = 'This video can’t play here, so you see still frames.';
       showFrame(T.cursor, 0);
     }
     function showFrame(t, delay = 90) {
@@ -153,7 +159,7 @@
           await img.decode();
           if (closed || n !== frameReq) return;
           still.src = uri;
-          note.classList.remove('show');
+          ready();
         } catch { /* keep the last frame */ } finally { if (n === frameReq) strip?.hold(false); }
       }, delay);
     }
@@ -168,7 +174,7 @@
     function paintHead() {
       const t = cursor();
       head.style.left = `${clamp(t / dur, 0, 1) * 100}%`;
-      nowEl.textContent = U.clock(t);
+      nowEl.innerHTML = S.digits(U.clock(t));
     }
     function tick() {
       raf = 0;
@@ -196,17 +202,20 @@
     }
     video.addEventListener('play', () => { setPP(); if (!raf) raf = requestAnimationFrame(tick); });
     video.addEventListener('pause', () => { setPP(); paintHead(); });
-    // any sign of a decoded frame clears "Loading the video…" (loadeddata alone can arrive after the frame is painted)
-    const loaded = () => { if (!frames && video.readyState >= 2) note.classList.remove('show'); paintHead(); };
+    // the first decoded frame (at the start handle, not mid-seek) takes the placeholder away
+    const loaded = () => { if (!frames && video.readyState >= 2 && !video.seeking) ready(); paintHead(); };
     for (const ev of ['loadeddata', 'canplay', 'seeked', 'timeupdate']) video.addEventListener(ev, loaded);
+    const onFrame = () => { if (closed || frames) return; if (video.seeking) video.requestVideoFrameCallback(onFrame); else ready(); };
     video.addEventListener('error', () => { if (!closed && video.getAttribute('src')) useFrames(); });
     pp.addEventListener('click', toggle);
     video.addEventListener('click', toggle);
+    const urlP = S.call('media_url', id);
     (async () => {
-      const url = await S.call('media_url', id);
+      const url = await urlP;
       if (closed) return;
       if (!url) { useFrames(); return; }
       video.src = url;
+      video.requestVideoFrameCallback?.(onFrame);
       try { video.currentTime = T.a; } catch { /* set once metadata loads */ }
       video.addEventListener('loadedmetadata', () => { if (Math.abs(video.currentTime - T.cursor) > 0.05) video.currentTime = T.cursor; }, { once: true });
     })();
@@ -270,12 +279,14 @@
       if (Motion.reduced) return;
       el.animate([{ translate: '0' }, { translate: '-6px' }, { translate: '6px' }, { translate: '-6px' }, { translate: '6px' }, { translate: '0' }], { duration: 360, easing: 'ease-in-out' });
     }
+    /** Takes the typed time; false (with a shake, and the old value back) when it doesn't read as a time. */
     function commit(which) {
       const input = which === 'a' ? inA : inB;
       const t = U.parseClock(input.value);
-      if (t == null || !String(input.value).trim()) { shake(input); input.value = U.clock(which === 'a' ? T.a : T.b); return; }
+      if (t == null || !String(input.value).trim()) { shake(input); input.value = U.clock(which === 'a' ? T.a : T.b); return false; }
       seekTo(setEdge(which, t, 'spring'), 0);
       input.value = U.clock(which === 'a' ? T.a : T.b);
+      return true;
     }
     for (const [input, which] of [[inA, 'a'], [inB, 'b']]) {
       input.addEventListener('change', () => commit(which));
@@ -287,6 +298,9 @@
       setEdge(w, cursor(), 'spring');
     }));
     const apply = () => {
+      // a time still being typed counts (Ctrl+Enter from a field): take it first, and stay if it isn't a time
+      const f = document.activeElement;
+      if ((f === inA || f === inB) && !commit(f === inA ? 'a' : 'b')) return;
       S.call('set_trim', id, +T.a.toFixed(3), +T.b.toFixed(3));
       window.Sheets.close();
     };
@@ -304,8 +318,12 @@
       const w = filmEl.clientWidth;
       const aspect = j.info.width && j.info.height ? j.info.width / j.info.height : 16 / 9;
       const count = clamp(Math.round(w / (40 * aspect)), 4, 16);
-      strip = S.filmstrip($('.tr-film .sh-tiles'), { count, duration: dur, aspect, src: (t) => S.call('frame', id, t) });
+      // tiles from a hidden copy of the video, seeked tile by tile (about 0.1 s each, no ffmpeg run); from the
+      // backend, three at a time, when the video can't play here
+      grabber = frames ? null : S.videoGrabber(urlP);
+      strip = S.filmstrip($('.tr-film .sh-tiles'), { count, duration: dur, aspect, grab: grabber?.grab, workers: 3, src: (t) => S.call('frame', id, t) });
     }
+    let grabber = null;
 
     // leave if the job goes away or starts converting
     let off = null;
@@ -331,7 +349,12 @@
         if (typing) return false;
         const a = document.activeElement;
         if (k === 'Enter' && !(a?.tagName === 'BUTTON' && !a.classList.contains('tr-h'))) { apply(); return true; }
-        if (e.code === 'Space') { if (!e.repeat) toggle(); return true; }
+        // Space plays, unless the focused key uses Space itself (Cancel, Use current…); the handles don't
+        if (e.code === 'Space') {
+          if (S.ownsSpace(a) && !a.classList.contains('tr-h')) return false;
+          if (!e.repeat) toggle();
+          return true;
+        }
         if (e.ctrlKey || e.metaKey || e.altKey) return false;
         const step = e.shiftKey ? 1 : frame;
         const h = a === hA ? 'a' : a === hB ? 'b' : null;
@@ -355,8 +378,9 @@
         video.pause();
         video.removeAttribute('src');
         video.load();
+        grabber?.release();
       },
-      _test: { get state() { return { a: T.a, b: T.b, fa: fa.x, fb: fb.x, cursor: cursor(), frames, paused: video.paused, src: video.getAttribute('src') }; } },
+      _test: { get state() { return { a: T.a, b: T.b, fa: fa.x, fb: fb.x, cursor: cursor(), frames, paused: video.paused, src: video.getAttribute('src'), strip: grabber?.used ? 'video' : 'frames' }; } },
     };
   }
 

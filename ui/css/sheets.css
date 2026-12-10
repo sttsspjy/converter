@@ -50,9 +50,14 @@
   height: 30px; padding: 0 12px; border: 0; border-radius: 8px;
   background: var(--cap); color: var(--ink); font-weight: 560; white-space: nowrap;
   box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair), var(--lift-2);
-  transition: transform .43s var(--spring-snappy), box-shadow .2s, opacity .2s;
+  transition: transform .43s var(--spring-snappy), box-shadow .2s, opacity .2s, background-color .15s, color .15s;
 }
-.sh-key:active { transform: scale(.96) translateY(.5px); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair); transition-duration: .08s; }
+.sh-key:hover { background: color-mix(in srgb, var(--cap), var(--ink) 6%); }
+/* pressing goes down fast and firm (70 ms); letting go springs back on the base transition */
+.sh-key:active, .ab-play:active {
+  transform: scale(.96) translateY(.5px); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair);
+  transition: transform 70ms cubic-bezier(.2, .8, .3, 1), box-shadow 70ms cubic-bezier(.2, .8, .3, 1), background-color .15s;
+}
 .sh-key .i { margin-left: -2px; color: var(--ink-2); }
 .sh-key:disabled { opacity: .45; pointer-events: none; box-shadow: none; }
 .sh-key.small { height: 26px; padding: 0 10px; font-size: 12.5px; border-radius: 7px; }
@@ -69,6 +74,7 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -1px 0 rgba(0, 0, 0, .06), 0 2.5px 0 var(--signal-edge),
     0 4px 10px light-dark(rgba(120, 80, 0, .25), rgba(0, 0, 0, .45));
 }
+.sh-key.press:hover { background: #FFC93A; }
 .sh-key.press:active { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), 0 .5px 0 var(--signal-edge), 0 1px 3px rgba(0, 0, 0, .3); }
 .sh-key.press .kbd { font-weight: 520; font-size: 11.5px; opacity: .55; font-stretch: 100%; margin-left: 2px; }
 
@@ -93,7 +99,11 @@
 }
 .sh-groove.no-pick .sh-cap { opacity: 0; }
 
-/* ── pressed numerals ─────────────────────────────────────────────────────── */
+/* ── numerals ─────────────────────────────────────────────────────────────── */
+/* Clocks that move keep still by setting each digit in a fixed cell (the width of a tabular figure), instead of
+   tabular-nums: Mona Sans's tabular zero is slashed, which reads as struck-out text at these sizes. */
+.sh-dg { display: inline-block; width: .6em; text-align: center; font-style: normal; }
+
 .sh-num { font-size: 21px; line-height: 24px; white-space: nowrap; letter-spacing: -.005em; }
 .sh-num .u { font-size: 13px; margin-left: 3px; color: var(--ink-2); letter-spacing: 0; }
 .sh-num.loose { font-weight: 300; font-stretch: 122%; }
@@ -120,7 +130,7 @@
 .sh-weigh .wv .sh-num .u { font-size: 11.5px; }
 .sh-verdict { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; }
 .sh-verdict .sh-num { font-size: 34px; line-height: 36px; color: var(--signal-text); }
-.sh-verdict .sh-num .u { color: var(--signal-text); opacity: .8; font-size: 18px; margin-left: 4px; }
+.sh-verdict .sh-num .u { color: var(--signal-text); font-size: 18px; margin-left: 4px; }
 .sh-verdict.bigger .sh-num, .sh-verdict.bigger .sh-num .u { color: var(--danger); }
 .sh-verdict .sub { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .sh-foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 28px; padding: 16px 22px 18px; }
@@ -134,7 +144,16 @@
 .cmp-stage.zoomed { cursor: grab; }
 .cmp-stage.panning { cursor: grabbing; }
 .cmp-stage:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
-.cmp-view { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.cmp-view { position: absolute; inset: 0; overflow: hidden; pointer-events: none; transition: opacity .24s ease-out; }
+/* before the first pair of frames: the job's thumbnail, fitted to the frame box and softened, with a small label;
+   no divider or knob yet. The frames then cross-fade in over it and the divider follows. */
+.cmp-ph { position: absolute; overflow: hidden; pointer-events: none; transition: opacity .32s ease-out; }
+.cmp-ph img { display: block; width: 100%; height: 100%; object-fit: cover; filter: blur(8px) brightness(.78) saturate(.9); transform: scale(1.05); }
+.cmp-stage.cold .cmp-view, .cmp-stage.cold .cmp-wipe { opacity: 0; }
+.cmp-stage.cold .cmp-wipe { transition-duration: 0s; }
+.cmp-stage:not(.cold) .cmp-ph { opacity: 0; }
+.cmp-stage.revealing .cmp-wipe { transition: opacity .2s ease-out .14s; }
+.cmp-stage.cold { cursor: progress; }
 .cmp-in { position: absolute; inset: 0; }
 .cmp-view img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; will-change: transform; user-select: none; -webkit-user-drag: none; }
 .cmp-view img.px { image-rendering: pixelated; }
@@ -164,9 +183,11 @@
 .cmp-tag.b .sh-num { color: #FFCE47; }
 .cmp-tag .what { color: var(--on-stage-2); font-weight: 450; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .cmp-stage.blink-a .cmp-tag.b, .cmp-stage.blink-b .cmp-tag.a { opacity: .28; }
+.cmp-tag.wait, .tr-stage .cmp-tag.wait { top: auto; bottom: 12px; left: 12px; font-weight: 520; color: var(--on-stage-2); transition: opacity .2s; }
+.cmp-stage:not(.cold) .cmp-tag.wait, .tr-stage:not(.cold) .cmp-tag.wait { opacity: 0; }
 
 .cmp-zoom { position: absolute; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 8px; }
-.cmp-zoom .pct { padding: 4px 8px; border-radius: 6px; background: var(--tag); color: var(--on-stage); font-size: 12px; font-variant-numeric: tabular-nums; transition: opacity .15s; }
+.cmp-zoom .pct { padding: 4px 8px; border-radius: 6px; background: var(--tag); color: var(--on-stage); font-size: 12px; transition: opacity .15s; }
 .cmp-zoom .sh-groove { background: var(--tag); box-shadow: 0 0 0 1px rgba(255, 255, 255, .07); }
 .cmp-zoom .sh-groove > button { height: 26px; padding: 0 10px; flex: none; color: var(--on-stage-2); }
 .cmp-zoom .sh-groove > button:hover { color: var(--on-stage); }
@@ -203,7 +224,7 @@
 .sh-tiles canvas.in { opacity: .92; }
 .sh-tiles canvas + canvas { box-shadow: inset 1px 0 0 rgba(0, 0, 0, .55); }
 .sh-head-mark { position: absolute; top: -4px; bottom: -4px; left: 0; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--signal); box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); pointer-events: none; will-change: transform; }
-.cmp-clock { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; text-align: right; min-width: 8.6em; }
+.cmp-clock { color: var(--ink-2); white-space: nowrap; text-align: right; min-width: 8.6em; }
 .cmp-clock b { color: var(--ink); font-weight: 620; transition: color .15s; }
 .cmp-clock.pending b { color: var(--ink-3); }
 
@@ -235,13 +256,14 @@
   flex: none; width: 42px; height: 42px; border: 0; border-radius: 50%; display: grid; place-items: center;
   background: var(--cap); color: var(--ink);
   box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair), 0 2px 0 light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .45)), var(--lift-2);
-  transition: transform .43s var(--spring-snappy), box-shadow .2s;
+  transition: transform .43s var(--spring-snappy), box-shadow .2s, background-color .15s;
 }
-.ab-play:active { transform: translateY(1.5px); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair), 0 .5px 0 light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .45)); transition-duration: .08s; }
+.ab-play:hover { background: color-mix(in srgb, var(--cap), var(--ink) 6%); }
+.ab-play:active { transform: translateY(1.5px); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair), 0 .5px 0 light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .45)); }
 .ab-play:disabled { opacity: .45; }
 .ab-play .i { width: 18px; height: 18px; }
 .ab-play .i.play { margin-left: 2px; }
-.ab-clock { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; min-width: 7.6em; }
+.ab-clock { color: var(--ink-2); white-space: nowrap; min-width: 7.6em; }
 .ab-clock b { color: var(--ink); font-weight: 620; }
 .ab-groove { margin-left: auto; flex: 0 1 470px; min-width: 0; }
 .ab-groove > button { height: 44px; flex: 1 1 0; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 10px; align-content: center; text-align: left; padding: 0 12px; }
@@ -249,18 +271,21 @@
 .ab-groove > button[aria-pressed="true"] .letter { background: var(--raw); color: var(--ink); }
 .ab-groove > button.b[aria-pressed="true"] .letter { background: var(--signal); color: var(--on-signal); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 1px 0 var(--signal-edge); }
 .ab-groove > button .t { font-weight: inherit; line-height: 17px; overflow: hidden; text-overflow: ellipsis; }
-.ab-groove > button small { font-size: 12px; line-height: 16px; color: var(--ink-3); font-weight: 430; overflow: hidden; text-overflow: ellipsis; }
-.ab-groove > button[aria-pressed="true"] small { color: var(--ink-2); }
-.ab-groove > button:disabled small { color: var(--ink-3); }
+.ab-groove > button small { font-size: 12px; line-height: 16px; color: var(--ink-2); font-weight: 450; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── Trim ─────────────────────────────────────────────────────────────────── */
 .tr-stage { position: relative; flex: 1; min-height: 120px; margin: 0 var(--sh-gut); border-radius: 10px; overflow: hidden; background: var(--stage); box-shadow: 0 0 0 1px var(--hair); }
 .tr-stage video, .tr-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
-.tr-stage .tr-ctl { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 2px; padding: 2px 10px 2px 2px; border-radius: 9px; background: var(--tag); color: var(--on-stage); box-shadow: 0 0 0 1px rgba(255, 255, 255, .07); }
+/* until the first frame shows: the job's thumbnail, softened, over the empty video; it fades to reveal the video */
+.tr-stage .tr-ph { position: absolute; inset: 0; overflow: hidden; pointer-events: none; transition: opacity .3s ease-out; }
+.tr-stage .tr-ph img { filter: blur(8px) brightness(.78) saturate(.9); transform: scale(1.02); }
+.tr-stage:not(.cold) .tr-ph { opacity: 0; }
+.tr-stage.cold .tr-ctl { opacity: 0; pointer-events: none; }
+.tr-stage .tr-ctl { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 2px; padding: 2px 10px 2px 2px; border-radius: 9px; background: var(--tag); color: var(--on-stage); box-shadow: 0 0 0 1px rgba(255, 255, 255, .07); transition: opacity .2s; }
 .tr-ctl button { width: 30px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--on-stage); display: grid; place-items: center; }
 .tr-ctl button:hover { background: rgba(255, 255, 255, .1); }
 .tr-ctl .i.play { margin-left: 1px; }
-.tr-ctl .now { font-variant-numeric: tabular-nums; font-weight: 560; }
+.tr-ctl .now { font-weight: 560; }
 .tr-ctl.frames button { display: none; }
 .tr-ctl.frames { padding-left: 10px; }
 
@@ -294,9 +319,9 @@
 
 .tr-fields { display: flex; align-items: center; gap: 8px; padding: 12px var(--sh-gut) 0 calc(var(--sh-gut) + 6px); min-width: 0; }
 .tr-fields label { font-weight: 620; }
-.tr-fields .len { flex: 1; min-width: 0; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tr-fields .len { flex: 1; min-width: 0; text-align: center; color: var(--ink-2); white-space: nowrap; }
 .tr-fields .len b { color: var(--ink); font-weight: 620; }
-.tr-well { width: 88px; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: var(--groove); color: var(--ink); text-align: right; font-weight: 620; font-variant-numeric: tabular-nums; outline: none; user-select: text;
+.tr-well { width: 88px; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: var(--groove); color: var(--ink); text-align: right; font-weight: 620; outline: none; user-select: text;
   box-shadow: inset 0 1px 1.5px light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .55)), 0 1px 0 light-dark(rgba(255, 255, 255, .7), rgba(255, 255, 255, .04)); }
 .tr-well:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .tr-foot { display: flex; align-items: center; gap: 8px; padding: 16px var(--sh-gut) 18px calc(var(--sh-gut) + 2px); }

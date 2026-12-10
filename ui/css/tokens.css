@@ -22,12 +22,12 @@
   /* ink */
   --ink:   light-dark(#1C1B18, #F2EFE8);
   --ink-2: light-dark(#4F4B45, #A9A49B);
-  --ink-3: light-dark(#6B6760, #8A867E);
+  --ink-3: light-dark(#625E57, #9A958D);   /* AA (4.5:1) on bed, plate, groove and a selected row */
   /* the material itself */
-  --raw:    light-dark(#C3C0B9, #4A4843);
-  --raw-hi: light-dark(#D3D0C9, #5C5953);
-  --raw-lo: light-dark(#A19E96, #34322E);
-  --hatch:       light-dark(rgba(40, 32, 18, .22), rgba(255, 246, 230, .16));
+  --raw:    light-dark(#A8A49C, #4A4843);
+  --raw-hi: light-dark(#B9B5AD, #5C5953);
+  --raw-lo: light-dark(#8E8A82, #34322E);
+  --hatch:       light-dark(rgba(40, 32, 18, .30), rgba(255, 246, 230, .16));
   --score-hatch: light-dark(rgba(40, 32, 18, .13), rgba(0, 0, 0, .2));
   --stop:        light-dark(rgba(40, 32, 18, .38), rgba(255, 246, 230, .32));
   --sel:         light-dark(#FFFFFF, #2D2C29);

@@ -93,7 +93,8 @@
 
     const head = headerKeys(id, j);
     const body = U.el(`<div class="cmp">
-      <div class="cmp-stage" tabindex="0" aria-label="Original and compressed, same moment. Arrow keys step, Space flips sides, 0 1 2 zoom.">
+      <div class="cmp-stage cold" tabindex="0" aria-label="Original and compressed, same moment. Arrow keys step, Space flips sides, 0 1 2 zoom.">
+        <div class="cmp-ph"><img alt=""></div>
         <div class="cmp-view cmp-a"><div class="cmp-in"></div></div>
         <div class="cmp-view cmp-b"><div class="cmp-in"></div></div>
         <div class="cmp-wipe"><span class="cmp-puck" title="Drag to compare">${S.icon('wipe')}</span></div>
@@ -106,13 +107,13 @@
             <button type="button" data-z="fit" title="Fit (0)">Fit</button><button type="button" data-z="1" title="Actual pixels (1)">1:1</button><button type="button" data-z="2" title="Twice actual pixels (2)">2×</button>
           </div>
         </div>
-        <div class="cmp-note">Reading the frames…</div>
+        <div class="cmp-tag wait" role="status">${still ? 'Loading both pictures…' : 'Loading both frames…'}</div>
         <div class="cmp-err"></div>
       </div>
       ${still ? '' : `<div class="cmp-time">
         <div class="cmp-steps">${S.key('', { ic: 'prev', title: 'Previous frame (Left arrow, Shift for a second)', attrs: 'aria-label="Previous frame" data-step="-1"' })}${S.key('', { ic: 'next', title: 'Next frame (Right arrow, Shift for a second)', attrs: 'aria-label="Next frame" data-step="1"' })}</div>
         <div class="cmp-film" tabindex="0" role="slider" aria-label="Moment" aria-valuemin="0" aria-valuemax="${dur}"><div class="sh-tiles"></div><span class="sh-head-mark"></span></div>
-        <div class="cmp-clock"><b>0:00.0</b> of ${U.clock(dur)}</div>
+        <div class="cmp-clock"><b>${S.digits('0:00.0')}</b> of ${U.clock(dur)}</div>
       </div>`}
       ${S.weighing({ src: src.size, out: out.size, outLabel: 'Compressed', job: j, target: info.target })}
     </div>`);
@@ -130,7 +131,8 @@
     const navImg = $('.cmp-nav img');
     const navRect = $('.cmp-nav i');
     const pctEl = $('.cmp-zoom .pct');
-    const note = $('.cmp-note');
+    const ph = $('.cmp-ph');
+    const waitTag = $('.cmp-tag.wait');
     const errEl = $('.cmp-err');
     const film = $('.cmp-film');
     const tiles = $('.sh-tiles');
@@ -138,7 +140,10 @@
     const clockEl = $('.cmp-clock');
     const zoomG = S.groove($('.cmp-zoom .sh-groove'));
     const zbtn = (z) => $(`.cmp-zoom button[data-z="${z}"]`);
-    note.classList.add('show');
+    // until the frames arrive: the job's own thumbnail (a frame from 20 % in), softened, in the frame box
+    const thumb = j?.thumb || S.job(id)?.thumb;
+    if (thumb) ph.firstElementChild.src = thumb;
+    else ph.hidden = true;
 
     // ── geometry ──
     let W = 0;
@@ -203,7 +208,7 @@
       const z = zoomName(s);
       zoomG.pick(z ? zbtn(z) : null);
       pctEl.hidden = !!z;
-      if (!z) pctEl.textContent = `${Math.round((s / s1()) * 100)} %`;
+      if (!z) pctEl.innerHTML = `${S.digits(Math.round((s / s1()) * 100))} %`;
       stage.classList.toggle('zoomed', s > sFit() * 1.01);
     }
     function animateTo(s, x, y, preset = 'smooth') {
@@ -228,6 +233,19 @@
       else zoomAt(W / 2, Hs / 2, z === '2' ? 2 * s1() : s1());
     }
 
+    function layoutPh() {
+      if (!W || ph.hidden || !stage.classList.contains('cold')) return;
+      const s = sFit();
+      Object.assign(ph.style, { left: `${(W - iw * s) / 2}px`, top: `${(Hs - ih * s) / 2}px`, width: `${iw * s}px`, height: `${ih * s}px` });
+    }
+    /** The first pair of frames is in: they cross-fade in over the placeholder, then the divider appears. */
+    function reveal() {
+      if (!stage.classList.contains('cold')) return;
+      stage.classList.add('revealing');
+      stage.classList.remove('cold');
+      setTimeout(() => { stage.classList.remove('revealing'); ph.remove(); }, 420);
+    }
+
     let navW = 0;
     function layoutNav() {
       const k = 112 / Math.max(iw, ih * 1.6);
@@ -246,6 +264,7 @@
       if (wasFit) { const s = sFit(); setView(s, (W - iw * s) / 2, (Hs - ih * s) / 2); fitted = true; }
       else setView(vs.target, vx.target, vy.target);
       renderWipe();
+      layoutPh();
       zoomG.relayout();
     });
     ro.observe(stage);
@@ -255,7 +274,10 @@
     if (film) ro.observe(film);
 
     // ── frames: progressive, cached, newest wins ──
-    const cache = new Map();          // `${side}|${k}` → { url, time }
+    const cache = new Map();          // `${side}|${k}` → { url, time, cost }, least recently used first
+    const CACHE_N = 24;
+    const CACHE_BYTES = 200e6;
+    let cacheBytes = 0;
     const shownUrls = new Set();
     const ac = new AbortController();
     let closed = false;
@@ -269,13 +291,19 @@
       const r = await fetch(furl(base, t), { signal: ac.signal });
       if (!r.ok) throw new Error(`frame ${r.status}`);
       const ft = parseFloat(r.headers.get('X-Frame-Time'));
-      const entry = { url: URL.createObjectURL(await r.blob()), time: Number.isFinite(ft) ? ft : k / fps };
+      const blob = await r.blob();
+      // what it costs to keep: the file itself plus the picture once decoded (w × h × 4); 4K frames add up fast
+      const dims = info[side];
+      const cost = blob.size + (dims.width || iw) * (dims.height || ih) * 4;
+      const entry = { url: URL.createObjectURL(blob), time: Number.isFinite(ft) ? ft : k / fps, cost };
       cache.set(key, entry);
-      // least recently used first; never the pictures on screen
+      cacheBytes += cost;
+      // least recently used first, until both caps hold; never the pictures on screen
       for (const [old, e] of cache) {
-        if (cache.size <= 24) break;
+        if (cache.size <= CACHE_N && cacheBytes <= CACHE_BYTES) break;
         if (shownUrls.has(e.url) || e === entry) continue;
         cache.delete(old);
+        cacheBytes -= e.cost;
         URL.revokeObjectURL(e.url);
       }
       return entry;
@@ -316,6 +344,7 @@
             layoutNav();
             fitted = false;
             if (W) { const s = sFit(); setView(s, (W - iw * s) / 2, (Hs - ih * s) / 2); fitted = true; }
+            layoutPh();
           }
           for (const [img, box] of [[ia, inA], [ib, inB]]) {
             img.style.width = `${iw}px`;
@@ -328,14 +357,14 @@
           render();
           showing = k;
           if (!still && k === want) setClock(b.time);
-          note.classList.remove('show');
           errEl.classList.remove('show');
+          reveal();
           firstDone();
         } catch (e) {
           if (closed || e.name === 'AbortError') break;
           errEl.textContent = still ? "Couldn't read one of the pictures." : `Couldn't read the frame at ${U.clock(k / fps)}. Try another moment.`;
           errEl.classList.add('show');
-          if (showing === -1) note.classList.remove('show');
+          if (showing === -1) waitTag.hidden = true;
           showing = k;
           firstDone();
         }
@@ -358,7 +387,7 @@
       if (!clockEl) return;
       const f = dur ? clamp(t / dur, 0, 1) : 0;
       headMark.style.transform = `translate3d(${(f * filmW).toFixed(1)}px, 0, 0)`;
-      clockEl.firstElementChild.textContent = U.clock(t);
+      clockEl.firstElementChild.innerHTML = S.digits(U.clock(t));
       film.setAttribute('aria-valuenow', t.toFixed(2));
       film.setAttribute('aria-valuetext', U.clock(t));
     }
@@ -366,12 +395,17 @@
       filmW = film.clientWidth;
       setClock(want / fps);
     }
+    let grabber = null;
     function startStrip() {
       if (!film || strip || closed) return;
       const count = clamp(Math.round(film.clientWidth / (40 * (iw / ih))), 4, 16);
-      // small frames through the frame URL; the server may honour h= (it's ignored otherwise and the tile is drawn
-      // down from the full frame)
-      strip = S.filmstrip(tiles, { count, duration: dur, aspect: iw / ih, src: (t) => furl(out.frame, Math.min(t, dur - 1e-3), '&h=80') });
+      // Small frames from a hidden copy of a side this webview can play, seeked tile by tile (no server work); the
+      // server's small frames (h=80) when neither plays, one at a time so a render slot stays free for the main
+      // frames when you move.
+      const side = src.playable && src.url ? 'src' : out.playable && out.url ? 'out' : null;
+      grabber = side && S.videoGrabber(info[side].url, side === 'src' ? +info.offset || 0 : 0);
+      strip = S.filmstrip(tiles, { count, duration: dur, aspect: iw / ih, grab: grabber?.grab, workers: 1,
+        src: (t) => furl(out.frame, Math.min(t, dur - 1e-3), '&h=80') });
     }
     if (film) {
       const kAt = (e) => { const r = film.getBoundingClientRect(); return clamp((e.clientX - r.left) / r.width, 0, 1) * (nFrames - 1); };
@@ -394,8 +428,9 @@
     let g = null;
     let hover = null;
     const local = (e) => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    const cold = () => stage.classList.contains('cold');
     stage.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('.cmp-zoom, .cmp-nav')) return;
+      if (e.button !== 0 || cold() || e.target.closest('.cmp-zoom, .cmp-nav')) return;
       const [px, py] = local(e);
       const onLine = !!e.target.closest('.cmp-puck') || Math.abs(px - wipe.x * W) <= 12;
       const zoomed = vs.target > sFit() * 1.01;
@@ -446,13 +481,14 @@
     stage.addEventListener('pointercancel', up);
     stage.addEventListener('pointerleave', () => { hover = null; });
     stage.addEventListener('dblclick', (e) => {
-      if (e.target.closest('.cmp-zoom, .cmp-nav, .cmp-puck')) return;
+      if (cold() || e.target.closest('.cmp-zoom, .cmp-nav, .cmp-puck')) return;
       const [px, py] = local(e);
       if (zoomName(vs.target) !== 'fit') zoomTo('fit');
       else zoomAt(px, py, s1());
     });
     stage.addEventListener('wheel', (e) => {
       e.preventDefault();
+      if (cold()) return;
       const [px, py] = local(e);
       const d = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
       zoomAt(px, py, vs.target * Math.exp(-d * (e.ctrlKey ? 0.01 : 0.0015)));
@@ -506,7 +542,12 @@
       onKey(e, typing) {
         if (typing) return false;
         const k = e.key;
-        if (e.code === 'Space') { if (!e.repeat && !blinkSide) blink(true); return true; }
+        // hold Space to flip sides: from the stage or the sheet itself, not from a focused key (Space presses it)
+        if (e.code === 'Space') {
+          if (S.ownsSpace(document.activeElement)) return false;
+          if (!e.repeat && !blinkSide && !cold()) blink(true);
+          return true;
+        }
         if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'c' && !String(getSelection())) { head.copy(); return true; }
         if (e.ctrlKey || e.metaKey || e.altKey) return false;
         if (k === '0') { zoomTo('fit'); return true; }
@@ -529,6 +570,7 @@
         ac.abort();
         clearTimeout(loadT);
         strip?.stop();
+        grabber?.release();
         ro.disconnect();
         filmRo?.disconnect();
         unwatch();
@@ -538,7 +580,7 @@
         // the pictures stay up while the sheet falls; free them after
         setTimeout(() => { for (const e of cache.values()) URL.revokeObjectURL(e.url); cache.clear(); }, 1500);
       },
-      _test: { get state() { return { W, Hs, iw, ih, s: vs.x, x: vx.x, y: vy.x, wipe: wipe.x, want, showing, blinkSide, zoom: zoomName(vs.target), sFit: sFit(), s1: s1() }; } },
+      _test: { get state() { return { W, Hs, iw, ih, s: vs.x, x: vx.x, y: vy.x, wipe: wipe.x, want, showing, blinkSide, zoom: zoomName(vs.target), sFit: sFit(), s1: s1() }; }, get cache() { return { n: cache.size, bytes: cacheBytes }; } },
     };
   }
 
@@ -561,7 +603,7 @@
       </div>
       <div class="ab-ctl">
         <button type="button" class="ab-play" aria-label="Play (Space)" title="Play (Space)">${S.icon('play', 'play')}</button>
-        <span class="ab-clock"><b>0:00</b> of ${listenClock(+info.duration || 0)(+info.duration || 0)}</span>
+        <span class="ab-clock"><b>${S.digits('0:00')}</b> of ${listenClock(+info.duration || 0)(+info.duration || 0)}</span>
         <div class="sh-groove ab-groove" role="group" aria-label="Listen to"><span class="sh-cap"></span>
           <button type="button" class="a" data-k="a" title="Original (A)"><span class="letter">A</span><span class="t">Original</span><small></small></button>
           <button type="button" class="b" data-k="b" title="${U.esc(titleB)} (B)"><span class="letter">B</span><span class="t"></span><small></small></button>
@@ -695,7 +737,7 @@
       const f = dur ? clamp(t / dur, 0, 1) : 0;
       stage.style.setProperty('--p', f.toFixed(5));
       headEl.style.transform = `translate3d(${(f * waveW).toFixed(1)}px, 0, 0)`;
-      clockEl.innerHTML = `<b>${fmtT(t)}</b> of ${fmtT(dur)}`;
+      clockEl.innerHTML = `<b>${S.digits(fmtT(t))}</b> of ${fmtT(dur)}`;
       stage.setAttribute('aria-valuemax', dur.toFixed(1));
       stage.setAttribute('aria-valuenow', t.toFixed(1));
       stage.setAttribute('aria-valuetext', U.clock(t));
@@ -893,14 +935,18 @@
         if (typing) return false;
         const k = e.key;
         const t = document.activeElement;
-        if (e.code === 'Space') { if (!e.repeat) (playing ? pause() : play()); return true; }
+        if (e.code === 'Space') {
+          if (S.ownsSpace(t)) return false;   // a focused key (play, A, B, Copy file…) takes Space itself
+          if (!e.repeat) (playing ? pause() : play());
+          return true;
+        }
         if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'c' && !String(getSelection())) { head.copy(); return true; }
         if (e.ctrlKey || e.metaKey || e.altKey) return false;
         if (k === 'a' || k === 'A') { choose('a'); return true; }
         if (k === 'b' || k === 'B') { choose('b'); return true; }
-        // Tab switches while you're listening (on the waveform, the play key or the A/B keys); Shift+Tab still
-        // moves focus, so the header keys stay reachable.
-        if (k === 'Tab' && !e.shiftKey && (t === stage || t === playBtn || t?.closest?.('.ab-groove') || !body.contains(t))) { choose(other(cur)); return true; }
+        // Tab switches sides only while focus is in the player (the waveform, the play key, the A/B keys); anywhere
+        // else it moves focus, so the header keys stay reachable. Shift+Tab always moves focus.
+        if (k === 'Tab' && !e.shiftKey && (t === stage || t === playBtn || t?.closest?.('.ab-groove'))) { choose(other(cur)); return true; }
         const step = e.shiftKey ? 1 : 5;
         if (k === 'ArrowLeft') { seekTo(now() - step); return true; }
         if (k === 'ArrowRight') { seekTo(now() + step); return true; }
