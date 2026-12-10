@@ -18,6 +18,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -71,6 +72,12 @@ class CompareTest(unittest.TestCase):
         ff('-f', 'lavfi', '-i', f'color=c=gray:s=320x240:r=10:d=2,{BARS}', '-c:v', 'libwebp_anim', '-lossless', '1',
            '-loop', '0', str(d / 'sticker.webp'))
         ff('-f', 'lavfi', '-i', 'testsrc2=s=640x360:d=1', '-frames:v', '1', str(d / 'still.png'))
+        # A keyframe every second, then: a stream-copy cut between keyframes (MP4 edit list
+        # whose leading packets are flagged discard) and an MPEG-TS copy (no seek index).
+        ff('-f', 'lavfi', '-i', f'color=c=gray:s=320x240:r=30:d=8,{BARS}', '-c:v', 'libx264', '-g', '30',
+           '-crf', '16', '-pix_fmt', 'yuv420p', str(d / 'g30.mp4'))
+        ff('-ss', '1.5', '-i', str(d / 'g30.mp4'), '-c', 'copy', str(d / 'cut.mp4'))
+        ff('-i', str(d / 'g30.mp4'), '-c', 'copy', '-f', 'mpegts', str(d / 'g30.ts'))
 
     @classmethod
     def tearDownClass(cls):
@@ -143,6 +150,24 @@ class CompareTest(unittest.TestCase):
                                                              'fps': 15}}, trim=(1.01, 4.0))
         self.assert_aligned(job, [0, 0.4, 1.0, 1.55, 2.5])
 
+    def test_stream_copy_cut_source_lines_up(self):
+        # cut.mp4 shows frame 45 first; the 15 packets before it are only decoded for reference.
+        job = self.run_job(self.dir / 'cut.mp4', {'video': {'codec': 'h264', 'encoder': 'cpu', 'speed': 'fast'}})
+        self.assert_aligned(job, [0, 0.5, 1.0, 2.0], expect=lambda t: 45 + int(t * 30 + 1e-6))
+
+    def test_transport_stream_source_lines_up(self):
+        job = self.run_job(self.dir / 'g30.ts', {'video': {'codec': 'h264', 'encoder': 'cpu', 'speed': 'fast'}})
+        self.assert_aligned(job, [0, 1 / 30, 0.5, 1.234, 2.9, 6.0], expect=lambda t: int(t * 30 + 1e-6))
+
+    def test_output_replaced_after_finishing_is_not_compared(self):
+        job = self.run_job(self.dir / 'still.png', {'image': {'format': 'webp', 'max_side': 320}})
+        self.assertIsNotNone(self.cmp.info(job.id))
+        # e.g. a later job with conflict = overwrite wrote the same name
+        shutil.copyfile(self.dir / 'still.png', job.out)
+        self.assertIsNone(self.cmp.info(job.id))
+        self.assertIsNone(self.cmp.media_path(job.id, 'out'))
+        self.assertIsNone(self.cmp.frame(job.id, 'out', 0))
+
     def test_video_to_gif_lines_up(self):
         job = self.run_job(self.dir / 'bars.mp4', {'gif': {'format': 'gif', 'fps': 10, 'max_side': 0}},
                            task='gif', trim=(1.0, 3.0))
@@ -209,6 +234,28 @@ class CompareTest(unittest.TestCase):
         tmp = self.cmp._tmp
         self.cmp.close()
         self.assertFalse(tmp.exists(), 'decoded audio is cleaned up')
+
+    def test_close_stops_a_decode_still_running(self):
+        # Quitting mid-decode (a long track or a movie's audio) must not leave ffmpeg running.
+        real_popen = subprocess.Popen
+        started = []
+
+        def slow_popen(args, **kw):
+            p = real_popen([sys.executable, '-c', 'import time; time.sleep(60)'], **kw)
+            started.append(p)
+            return p
+        cmp = Compare(lambda job_id: None)
+        with mock.patch('subprocess.Popen', slow_popen):
+            entry = cmp._start_decode(str(self.dir / 'song.wv'), {'sample_rate': 44100})
+            deadline = time.time() + 10
+            while entry.proc is None and time.time() < deadline:
+                time.sleep(0.02)
+        self.assertIsNotNone(entry.proc)
+        cmp.close()
+        self.assertIsNotNone(started[0].poll(), 'the decoder was killed')
+        self.assertTrue(entry.done.wait(5))
+        self.assertFalse(entry.ok)
+        self.assertIsNone(cmp._start_decode(str(self.dir / 'song.wv'), {}), 'nothing new starts after close')
 
     def test_not_done_means_no_compare(self):
         self.q.add_paths([str(self.dir / 'bars.mp4')])

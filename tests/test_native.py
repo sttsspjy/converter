@@ -253,6 +253,19 @@ class MediaServerTests(unittest.TestCase):
         self.assertEqual(h['Access-Control-Allow-Origin'], '*')
         status, h, body = self.get(self.srv.media_url('j1', 'out'), {'Range': 'bytes=10-19'})
         self.assertEqual((status, body, h['Content-Range']), (206, bytes(range(10, 20)), 'bytes 10-19/1024'))
+        status, h, body = self.get(self.srv.media_url('j1'), {'Range': 'bytes=-24'})
+        self.assertEqual((status, len(body), h['Content-Range']), (206, 24, 'bytes 1000-1023/1024'))
+
+    def test_malformed_range_is_ignored_not_half_applied(self):
+        status, h, body = self.get(self.srv.media_url('j1'), {'Range': 'bytes=10-x'})
+        self.assertEqual((status, len(body), h['Content-Length']), (200, 1024, '1024'))
+        self.assertNotIn('Content-Range', h)
+
+    def test_range_past_the_end_is_416(self):
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.get(self.srv.media_url('j1'), {'Range': 'bytes=5000-'})
+        cm.exception.close()
+        self.assertEqual(cm.exception.code, 416)
 
     def test_frame_route_passes_time_and_headers(self):
         status, h, body = self.get(self.srv.frame_url('j1', 'src', 'abc') + '?t=1.25')

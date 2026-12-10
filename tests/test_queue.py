@@ -281,6 +281,17 @@ class FailureFieldsTests(QueueTestBase):
         self.assertEqual(job.hint['action'], 'retry_cpu')
         self.assertIn('hint', job.public())
 
+    def test_source_deleted_before_the_start_gets_the_hint(self):
+        job = make_job(self.q, self.src('gone.mp4'), task='video')
+        Path(job.path).unlink()
+        with mock.patch.object(jobs.TOOLS, 'caps', lambda: {}):
+            self.q.start()
+            deadline = time.time() + 5
+            while self.q.busy() and time.time() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(job.status, 'error')
+        self.assertIn('moved or deleted', job.hint['text'])
+
     def test_restart_clears_hint_and_written(self):
         job = self.run_failing(jobs.EncodeError('No capable devices found', ''))
         job.written = 123
@@ -323,6 +334,23 @@ class WrittenBytesTests(QueueTestBase):
                   '    print(f"total_size={n}"); print("out_time_us=500000"); sys.stdout.flush()\n')
         ctx._run([sys.executable, '-c', script, ctx.out], (0, 1), None, 'ffmpeg')
         self.assertEqual(job.written, 123456)
+
+    def test_reported_while_running_when_the_duration_is_unknown(self):
+        # Without a duration there is no progress line to bump rev, and written is the only
+        # live sign of work, so poll() has to see it before the run ends.
+        job, ctx = self.ctx()
+        ctx.duration = 0
+        seen = []
+        real_update = self.q.update
+
+        def update(j, **kw):
+            if 'written' in kw:
+                seen.append(kw['written'])
+            real_update(j, **kw)
+        script = 'print("total_size=4096"); print("out_time_us=N/A"); print("progress=continue")'
+        with mock.patch.object(self.q, 'update', update):
+            ctx._run([sys.executable, '-c', script, ctx.out], (0, 1), None, 'ffmpeg')
+        self.assertEqual(seen, [4096])
 
     def test_analysis_pass_to_null_is_ignored(self):
         job, ctx = self.ctx()

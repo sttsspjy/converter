@@ -166,7 +166,10 @@ class JobContext:
                 if key == 'out_time_us' and dur > 0 and val.lstrip('-').isdigit():
                     self.progress(a + (b - a) * min(1.0, int(val) / 1e6 / dur))
                 elif key == 'total_size' and track and val.isdigit():
-                    job.written = int(val)      # the out_time_us line right after bumps rev
+                    if dur > 0:
+                        job.written = int(val)      # the out_time_us line right after bumps rev
+                    else:                           # no duration, so no progress lines to carry it
+                        self.q.update(job, written=int(val))
                 elif key == 'speed' and val.endswith('x'):
                     try:
                         job.speed = float(val[:-1])
@@ -612,9 +615,10 @@ class Queue:
         except Cancelled:
             self.update(job, status='cancelled', stage='Cancelled', eta=None, finished=time.time())
         except tasks.PlanError as e:
-            hint = None
             if e.kind == 'too_long':
                 hint = {'text': f'Trim it, or allow at least {e.data.get("need_mb")} MB.', 'action': 'trim'}
+            else:
+                hint = classify_failure('', src=job.path)    # the source vanished before the start
             self.update(job, status='error', error=str(e), hint=hint, eta=None, finished=time.time())
         except EncodeError as e:
             can_trim = job.kind == 'video' and job.task in ('video', 'gif', 'audio')

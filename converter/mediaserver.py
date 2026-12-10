@@ -108,16 +108,16 @@ class MediaServer:
                 if rng and rng.startswith('bytes='):
                     a, _, b = rng[6:].split(',')[0].partition('-')
                     try:
+                        # Parse both ends before using either: "bytes=10-x" is ignored whole
+                        # (a full 200), not half-applied as a 200 that starts at byte 10.
                         if a:
-                            start = int(a)
-                            end = int(b) if b else size - 1
+                            s, e = int(a), (int(b) if b else size - 1)
                         else:
-                            start = max(0, size - int(b))
-                        end = min(end, size - 1)
-                        status = 206
+                            s, e = max(0, size - int(b)), size - 1
+                        start, end, status = s, min(e, size - 1), 206
                     except ValueError:
                         pass
-                    if start > end:
+                    if status == 206 and start > end:
                         self.send_response(416)
                         self.send_header('Content-Range', f'bytes */{size}')
                         self.end_headers()

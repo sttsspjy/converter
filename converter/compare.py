@@ -39,6 +39,10 @@ PNG_LIMIT = 24_000_000    # PNGs bigger than this go out as JPEG quality 96, 4:4
 EPS = 1e-4
 CACHE_BYTES = 192_000_000
 KEEP_DECODED = 12         # decoded FLACs kept for A/B before the oldest is deleted
+# Containers whose seeking guesses (no index): MPEG-TS/M2TS, MPEG-PS, FLV. Frames from them are
+# decoded from PREROLL seconds earlier, which covers keyframe intervals up to that long.
+UNINDEXED = {'.ts', '.mts', '.m2ts', '.m2t', '.mpg', '.mpeg', '.vob', '.flv'}
+PREROLL = 6.0
 
 IMAGE_LABEL = {'.jpg': 'JPEG', '.jpeg': 'JPEG', '.png': 'PNG', '.webp': 'WebP', '.avif': 'AVIF', '.gif': 'GIF',
                '.heic': 'HEIC', '.jxl': 'JPEG XL', '.bmp': 'BMP', '.tif': 'TIFF', '.tiff': 'TIFF'}
@@ -244,6 +248,7 @@ class _Decode:
         self.done = threading.Event()
         self.ok = False
         self.used = time.time()
+        self.proc = None            # the ffmpeg decoding it, killed by Compare.close()
 
 
 # ── the compare engine ─────────────────────────────────────────────────────
@@ -263,6 +268,7 @@ class Compare:
         self.decodes: dict = {}                 # (path, size, mtime) -> _Decode
         self._decode_no = 0
         self._tmp: Path | None = None
+        self._closed = False
         atexit.register(self.close)
         threading.Thread(target=_sweep_stale, daemon=True, name='compare-sweep').start()
 
@@ -270,7 +276,15 @@ class Compare:
     def _done_output(self, job) -> str | None:
         if job is None or job.status != 'done' or not job.out:
             return None
-        return job.out if os.path.isfile(job.out) else None
+        try:
+            size = os.path.getsize(job.out) if os.path.isfile(job.out) else None
+        except OSError:
+            return None
+        # A later job (conflict = overwrite) or another program may have replaced the file:
+        # then it isn't this job's output, and its frames wouldn't line up with this source.
+        if size is None or (job.out_size is not None and size != job.out_size):
+            return None
+        return job.out
 
     def _probe_out(self, path: str) -> dict:
         st = os.stat(path)
@@ -438,16 +452,18 @@ class Compare:
                 self.scans.move_to_end(key)
                 return hit
         interval = f'%{b:.6f}' if a is None or a <= m.start + 0.001 else f'{a:.6f}%{b:.6f}'
-        args = [TOOLS.ffprobe, '-v', 'error', '-read_intervals', interval, '-show_entries', 'packet=pts_time',
-                '-of', 'csv=p=0']
+        args = [TOOLS.ffprobe, '-v', 'error', '-read_intervals', interval, '-show_entries',
+                'packet=pts_time,flags', '-of', 'csv=p=0']
         if m.stream is not None:
             args[3:3] = ['-select_streams', str(m.stream)]
         r = run(args + [m.path], timeout=60)
         times = set()
         for line in r.stdout.decode('ascii', 'ignore').splitlines():
-            v = line.strip().split(',')[0]
+            fields = line.strip().split(',')
+            if len(fields) > 1 and 'D' in fields[1]:
+                continue        # before an edit list's start (stream-copy cuts): decoded, never shown
             try:
-                times.add(float(v))
+                times.add(float(fields[0]))
             except ValueError:
                 pass
         out = sorted(times)
@@ -530,14 +546,21 @@ class Compare:
 
     def _ffmpeg_frame(self, m: Media, t: float, prev: float | None) -> tuple[bytes, str]:
         args = [TOOLS.ffmpeg, '-hide_banner', '-v', 'error', '-nostdin']
+        vf = []
         if not m.still:
-            ss = seek_point(t, prev) - m.start
+            at = seek_point(t, prev)
+            # The frame is picked by its own timestamp (-copyts keeps them as ffprobe reports
+            # them). Containers without an index can seek past the keyframe before `at`, and the
+            # decoder then skips to the next one, so those start a few seconds earlier.
+            pre = PREROLL if Path(m.path).suffix.lower() in UNINDEXED else 0.0
+            ss = at - m.start - pre
+            args.append('-copyts')
             if ss > 0.0005:
                 args += ['-ss', f'{ss:.6f}']
+            vf.append(f"select='gte(t\\,{at:.6f})'")
         args += ['-i', m.path]
         if m.stream is not None:
             args += ['-map', f'0:{m.stream}']
-        vf = []
         if m.height and m.height > m.cap:
             vf.append(f'scale=-2:{m.cap}:flags=lanczos')
         vf.append('format=rgba' if m.alpha else 'format=rgb24')
@@ -607,6 +630,8 @@ class Compare:
             return None
         key = (path, st.st_size, st.st_mtime_ns)
         with self.lock:
+            if self._closed:
+                return None
             entry = self.decodes.get(key)
             if entry is not None:
                 return entry
@@ -626,13 +651,24 @@ class Compare:
                 args += ['-ar', '88200' if sr % 44100 == 0 else '96000']
             part = entry.path.with_suffix('.part.flac')
             import subprocess
-            r = subprocess.run(args + [str(part)], capture_output=True, timeout=900, stdin=subprocess.DEVNULL,
-                               creationflags=popen_flags(True))
-            if r.returncode == 0 and part.is_file():
+            # Popen, not run(): close() kills it, so quitting mid-decode leaves no ffmpeg behind.
+            proc = subprocess.Popen(args + [str(part)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, creationflags=popen_flags(True))
+            with self.lock:
+                entry.proc = proc
+                closed = self._closed
+            if closed:
+                proc.kill()
+            try:
+                _, err = proc.communicate(timeout=900)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                _, err = proc.communicate()
+            if proc.returncode == 0 and part.is_file():
                 os.replace(part, entry.path)
                 entry.ok = True
             else:
-                log.warning('A/B decode of %s failed: %s', path, r.stderr.decode('utf-8', 'replace')[-300:])
+                log.warning('A/B decode of %s failed: %s', path, (err or b'').decode('utf-8', 'replace')[-300:])
                 part.unlink(missing_ok=True)
         except Exception as e:  # noqa: BLE001
             log.warning('A/B decode of %s failed: %s', path, e)
@@ -651,6 +687,16 @@ class Compare:
                 pass                       # still being streamed; the folder goes at exit
 
     def close(self):
+        with self.lock:
+            self._closed = True
+            procs = [e.proc for e in self.decodes.values() if e.proc is not None]
+        for p in procs:
+            try:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(5)
+            except Exception:  # noqa: BLE001
+                pass
         if self._tmp is not None:
             shutil.rmtree(self._tmp, ignore_errors=True)
 
