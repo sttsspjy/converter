@@ -33,7 +33,8 @@ UI = ROOT / 'ui'
 DEV = ROOT / 'dev'
 CACHE = Path(tempfile.gettempdir()) / 'converter-preview'
 FFMPEG = shutil.which('ffmpeg')
-_lock = threading.RLock()   # fixture() calls itself for derived files
+_guard = threading.Lock()
+_locks: dict[str, threading.Lock] = {}   # one per fixture file, so different files generate in parallel
 
 mimetypes.add_type('font/woff2', '.woff2')
 mimetypes.add_type('text/javascript', '.js')
@@ -46,17 +47,28 @@ def _ff(*args: str) -> bool:
     return r.returncode == 0
 
 
+def _lock_for(key: str) -> threading.Lock:
+    with _guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
 def fixture(name: str, t: float = 0.0) -> Path | None:
     """Generate (once) and return a fixture file. Frames are cached per whole second."""
     CACHE.mkdir(exist_ok=True)
     sec = max(0, int(t))
-    with _lock:
+    key = f'{name}-{sec}' if name in ('frame-src', 'frame-out') else name
+    with _lock_for(key):
         if name in ('frame-src', 'frame-out'):
             src = CACHE / f'frame-src-{sec}.png'
-            if not src.exists():
+            if name == 'frame-out':
+                fixture('frame-src', sec)
+            elif not src.exists():
                 # A slowly zooming Mandelbrot has fine detail everywhere, which is what compression eats first.
-                _ff('-f', 'lavfi', '-i', f'mandelbrot=s=1920x1080:r=4:start_scale=2.5:end_scale=0.4:end_pts=400',
-                    '-ss', str(sec), '-frames:v', '1', str(src))
+                # Each second is rendered on its own at that second's zoom (the filter's own exponential
+                # zoom, 2.5 -> 0.4 over 400 s), not by running the zoom up to it.
+                scale = 2.5 * (0.4 / 2.5) ** (sec / 400)
+                _ff('-f', 'lavfi', '-i', f'mandelbrot=s=1920x1080:start_scale={scale:.6f}:end_scale={scale:.6f}',
+                    '-frames:v', '1', str(src))
             if name == 'frame-src':
                 return src if src.exists() else None
             out = CACHE / f'frame-out-{sec}.png'
@@ -199,8 +211,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps([plan(r) for r in reqs]).encode('utf-8'), 'application/json')
 
 
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 128   # a page load fires many requests at once; the default backlog is 5
+
+
 def serve(port: int) -> ThreadingHTTPServer:
-    httpd = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    httpd = _Server(('127.0.0.1', port), Handler)
     httpd.daemon_threads = True
     return httpd
 

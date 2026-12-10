@@ -1,0 +1,309 @@
+/* Converter sheets: the sheet presenter (js/sheet.js), Compare with its audio A/B variant (js/compare.js) and Trim
+   (js/trim.js). Their DOM is built at runtime. Every rule is scoped to the sheet (or to the sh- prefix), so the
+   main window's styles and these never meet; only the tokens in tokens.css are shared.
+
+   The vocabulary is the queue's: plates, keys that sit in grooves, raw material, pressed yellow slabs, hatched
+   hollows closed by an end stop, and numerals pressed from loose (wide, light) to dense (narrow, heavy). */
+
+/* ── presenting: the app recedes, a plate rises ───────────────────────────── */
+:root.sh-on body { background: light-dark(#CFCDC7, #0F0E0D); }   /* what shows around the receded app */
+.sh-receded { background: var(--bed); transform-origin: 50% 0; will-change: transform; }
+.sh-scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); opacity: 0; will-change: opacity; }
+
+.sheet {
+  --sh-gut: 16px;
+  /* the hollow's hatching, drawn exactly like the queue's (app.css): one long SVG pattern used as a mask over a color,
+     so it stays crisp at 125–150 % and one pattern serves both themes. 1 px bars, 6 px apart, at 55°. */
+  --sh-hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4000' height='40'%3E%3Cdefs%3E%3Cpattern id='p' width='6' height='40' patternUnits='userSpaceOnUse' patternTransform='rotate(35)'%3E%3Crect width='1' height='40'/%3E%3C/pattern%3E%3C/defs%3E%3Crect width='4000' height='40' fill='url(%23p)'/%3E%3C/svg%3E");
+  --sh-hatch-dense: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1000' height='20'%3E%3Cdefs%3E%3Cpattern id='p' width='4' height='20' patternUnits='userSpaceOnUse' patternTransform='rotate(35)'%3E%3Crect width='1.5' height='20'/%3E%3C/pattern%3E%3C/defs%3E%3Crect width='1000' height='20' fill='url(%23p)'/%3E%3C/svg%3E");
+  --stage: #0C0B0A;            /* the viewing box: dark in both themes, like a monitor */
+  --on-stage: #F4F1EA;
+  --on-stage-2: rgba(244, 241, 234, .68);
+  --tag: rgba(14, 13, 12, .8);
+  position: fixed; z-index: 31; left: 18px; right: 18px; top: 30px; bottom: 0;
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  background: var(--plate); border-radius: 16px 16px 0 0;
+  box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair),
+    0 -10px 40px light-dark(rgba(40, 30, 10, .16), rgba(0, 0, 0, .42));
+  outline: none; will-change: transform;
+}
+.sheet.sh-auto { top: auto; max-height: calc(100% - 30px); }
+/* plate material below the bottom edge, for when the sheet is pulled above its rest position */
+.sheet::after { content: ""; position: absolute; left: 0; right: 0; top: calc(100% - 1px); height: 160px; background: var(--plate); }
+.sheet.sh-closing { pointer-events: none; }
+
+.sh-grab { position: absolute; z-index: 2; top: 0; left: 50%; width: 140px; height: 20px; margin-left: -70px; touch-action: none; cursor: grab; }
+.sh-grab::before { content: ""; position: absolute; top: 6px; left: 51px; width: 38px; height: 5px; border-radius: 3px; background: var(--hair-2); transition: background-color .15s; }
+.sh-grab:hover::before, .sheet.sh-dragging .sh-grab::before { background: var(--ink-3); }
+.sheet.sh-dragging, .sheet.sh-dragging * { cursor: grabbing !important; }
+
+.sh-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 20px 14px 12px 22px; touch-action: none; }
+.sh-titles { flex: 1; min-width: 0; }
+.sh-titles h2 { margin: 0; font-size: 17px; line-height: 22px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-titles p { margin: 2px 0 0; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-head .sh-key.icon { margin-left: 2px; }
+.sh-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* ── keys ─────────────────────────────────────────────────────────────────── */
+.sh-key {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex: none;
+  height: 30px; padding: 0 12px; border: 0; border-radius: 8px;
+  background: var(--cap); color: var(--ink); font-weight: 560; white-space: nowrap;
+  box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair), var(--lift-2);
+  transition: transform .43s var(--spring-snappy), box-shadow .2s, opacity .2s;
+}
+.sh-key:active { transform: scale(.96) translateY(.5px); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair); transition-duration: .08s; }
+.sh-key .i { margin-left: -2px; color: var(--ink-2); }
+.sh-key:disabled { opacity: .45; pointer-events: none; box-shadow: none; }
+.sh-key.small { height: 26px; padding: 0 10px; font-size: 12.5px; border-radius: 7px; }
+.sh-key.flat { background: transparent; box-shadow: none; color: var(--ink-2); font-weight: 520; }
+.sh-key.flat:hover { background: var(--hair); color: var(--ink); }
+.sh-key.icon { width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; box-shadow: none; color: var(--ink-3); }
+.sh-key.icon .i { margin: 0; color: inherit; }
+.sh-key.icon:hover { background: var(--hair); color: var(--ink); }
+.sh-key.done .i { color: var(--signal-text); }
+/* the press key (Apply): a yellow cap with a visible edge that travels down onto it */
+.sh-key.press {
+  height: 42px; padding: 0 22px; border-radius: 11px;
+  background: var(--signal); color: var(--on-signal); font-size: 14.5px; font-weight: 680; font-stretch: 106%;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -1px 0 rgba(0, 0, 0, .06), 0 2.5px 0 var(--signal-edge),
+    0 4px 10px light-dark(rgba(120, 80, 0, .25), rgba(0, 0, 0, .45));
+}
+.sh-key.press:active { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), 0 .5px 0 var(--signal-edge), 0 1px 3px rgba(0, 0, 0, .3); }
+.sh-key.press .kbd { font-weight: 520; font-size: 11.5px; opacity: .55; font-stretch: 100%; margin-left: 2px; }
+
+/* ── the groove: choices are keys in a channel, one cap slides under the pressed one ─────────────────────── */
+.sh-groove {
+  position: relative; display: flex; padding: 2px; border-radius: 9px; background: var(--groove);
+  box-shadow: inset 0 1px 1.5px light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .55)), 0 1px 0 light-dark(rgba(255, 255, 255, .7), rgba(255, 255, 255, .04));
+}
+.sh-groove > button {
+  position: relative; z-index: 1; flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 10px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--ink-2); font-weight: 520; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: color .15s;
+}
+.sh-groove > button:hover { color: var(--ink); }
+.sh-groove > button[aria-pressed="true"] { color: var(--ink); font-weight: 620; }
+.sh-groove > button:disabled { opacity: .45; }
+.sh-groove > button:focus-visible { outline-offset: -2px; }
+.sh-cap {
+  position: absolute; z-index: 0; top: 2px; bottom: 2px; left: 0; width: 0; border-radius: 7px; background: var(--cap);
+  box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 .5px var(--hair-2), 0 1px 2px light-dark(rgba(40, 30, 10, .18), rgba(0, 0, 0, .5));
+  transition: opacity .15s;
+}
+.sh-groove.no-pick .sh-cap { opacity: 0; }
+
+/* ── pressed numerals ─────────────────────────────────────────────────────── */
+.sh-num { font-size: 21px; line-height: 24px; white-space: nowrap; letter-spacing: -.005em; }
+.sh-num .u { font-size: 13px; margin-left: 3px; color: var(--ink-2); letter-spacing: 0; }
+.sh-num.loose { font-weight: 300; font-stretch: 122%; }
+.sh-num.dense { font-weight: 740; font-stretch: 75%; }
+.sh-num.dense .u { font-weight: 600; }
+
+/* ── slabs: the file on the scale, before and after ───────────────────────── */
+.sh-lane { position: relative; height: 26px; --L: calc(var(--len, 1) * 100%); }
+.sh-lane > * { position: absolute; }
+.sh-lane .raw { top: 5px; height: 16px; left: 0; width: var(--L); border-radius: 4px; background: var(--raw); box-shadow: inset 0 1px 0 var(--raw-hi), 0 2px 0 var(--raw-lo); }
+.sh-lane .pressed { top: 8px; height: 10px; left: 0; width: calc(var(--L) * var(--r)); min-width: 3px; border-radius: 3px; background: var(--signal); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 2px 0 var(--signal-edge); }
+.sh-lane .hollow { top: 5px; height: 18px; left: calc(var(--L) * var(--r)); width: calc(var(--L) * (1 - var(--r))); background: var(--hatch); mask: var(--sh-hatch) 0 0 / 4000px 40px no-repeat; }
+.sh-lane .stop { top: 1px; bottom: 2px; left: var(--L); width: 2px; margin-left: -1px; border-radius: 1px; background: var(--stop); }
+/* came out bigger: the pressed slab runs past where the original ended; the overrun is hatched red */
+.sh-lane.over .pressed { width: var(--L); border-radius: 3px 0 0 3px; }
+.sh-lane .overrun { top: 8px; height: 10px; left: var(--L); width: calc(var(--L) * (var(--r) - 1)); border-radius: 0 3px 3px 0; background: var(--signal); box-shadow: 0 2px 0 var(--signal-edge); overflow: hidden; }
+.sh-lane .overrun::before { content: ""; position: absolute; inset: 0; background: var(--danger); mask: var(--sh-hatch-dense) 0 0 / 1000px 20px no-repeat; }
+.sh-lane.over .stop { background: var(--ink); z-index: 1; }
+
+.sh-weigh { display: grid; grid-template-columns: 84px minmax(0, 1fr) 88px; align-items: center; row-gap: 6px; column-gap: 12px; min-width: 0; }
+.sh-weigh .wl { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-weigh .wv { text-align: right; }
+.sh-weigh .wv .sh-num { font-size: 17px; line-height: 20px; }
+.sh-weigh .wv .sh-num .u { font-size: 11.5px; }
+.sh-verdict { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; }
+.sh-verdict .sh-num { font-size: 34px; line-height: 36px; color: var(--signal-text); }
+.sh-verdict .sh-num .u { color: var(--signal-text); opacity: .8; font-size: 18px; margin-left: 4px; }
+.sh-verdict.bigger .sh-num, .sh-verdict.bigger .sh-num .u { color: var(--danger); }
+.sh-verdict .sub { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.sh-foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 28px; padding: 16px 22px 18px; }
+
+/* ── Compare: the stage ───────────────────────────────────────────────────── */
+.cmp-stage {
+  position: relative; flex: 1; min-height: 120px; margin: 0 var(--sh-gut); border-radius: 10px; overflow: hidden;
+  background: var(--stage); box-shadow: 0 0 0 1px var(--hair); touch-action: none; contain: strict; outline: none;
+  cursor: ew-resize;
+}
+.cmp-stage.zoomed { cursor: grab; }
+.cmp-stage.panning { cursor: grabbing; }
+.cmp-stage:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
+.cmp-view { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.cmp-in { position: absolute; inset: 0; }
+.cmp-view img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; will-change: transform; user-select: none; -webkit-user-drag: none; }
+.cmp-view img.px { image-rendering: pixelated; }
+.cmp-b, .cmp-b > .cmp-in { will-change: transform; }
+
+.cmp-wipe { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: #F7F4ED; pointer-events: none;
+  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .35), 0 0 12px rgba(0, 0, 0, .35); will-change: transform; transition: opacity .12s; }
+.cmp-puck {
+  position: absolute; top: 50%; left: 50%; width: 38px; height: 38px; margin: -19px 0 0 -19px; border-radius: 50%;
+  background: #F7F4ED; color: #1C1B18; display: grid; place-items: center; pointer-events: auto; cursor: ew-resize;
+  box-shadow: inset 0 1px 0 #fff, 0 2px 0 #C9C4B8, 0 6px 14px rgba(0, 0, 0, .4);
+  transition: transform .43s var(--spring-snappy);
+}
+.cmp-puck svg.i { width: 20px; height: 20px; stroke-width: 1.75; }
+.cmp-stage.wiping .cmp-puck { transform: scale(.94); }
+.cmp-stage.blink .cmp-wipe { opacity: 0; }
+
+.cmp-tag {
+  position: absolute; top: 12px; display: flex; align-items: baseline; gap: 8px; max-width: calc(50% - 30px);
+  padding: 6px 10px; border-radius: 8px; background: var(--tag); color: var(--on-stage); white-space: nowrap; font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .07); pointer-events: none; transition: opacity .12s;
+}
+.cmp-tag.a { left: 12px; }
+.cmp-tag.b { right: 12px; }
+.cmp-tag .sh-num { font-size: 17px; line-height: 20px; }
+.cmp-tag .sh-num .u { color: var(--on-stage-2); font-size: 11.5px; }
+.cmp-tag.b .sh-num { color: #FFCE47; }
+.cmp-tag .what { color: var(--on-stage-2); font-weight: 450; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cmp-stage.blink-a .cmp-tag.b, .cmp-stage.blink-b .cmp-tag.a { opacity: .28; }
+
+.cmp-zoom { position: absolute; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 8px; }
+.cmp-zoom .pct { padding: 4px 8px; border-radius: 6px; background: var(--tag); color: var(--on-stage); font-size: 12px; font-variant-numeric: tabular-nums; transition: opacity .15s; }
+.cmp-zoom .sh-groove { background: var(--tag); box-shadow: 0 0 0 1px rgba(255, 255, 255, .07); }
+.cmp-zoom .sh-groove > button { height: 26px; padding: 0 10px; flex: none; color: var(--on-stage-2); }
+.cmp-zoom .sh-groove > button:hover { color: var(--on-stage); }
+.cmp-zoom .sh-groove > button[aria-pressed="true"] { color: #1C1B18; }
+.cmp-zoom .sh-cap { background: #F2EEE6; box-shadow: none; }
+
+.cmp-nav {
+  position: absolute; left: 12px; bottom: 12px; width: 112px; border-radius: 6px; overflow: hidden; background: #000;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .25), 0 4px 12px rgba(0, 0, 0, .4); cursor: crosshair;
+  opacity: 0; transform: translateY(4px) scale(.97); transform-origin: 0 100%; pointer-events: none;
+  transition: opacity .16s, transform .43s var(--spring-snappy);
+}
+.cmp-stage.zoomed .cmp-nav { opacity: 1; transform: none; pointer-events: auto; }
+.cmp-nav img { display: block; width: 100%; height: 100%; object-fit: fill; filter: brightness(.62); }
+.cmp-nav i { position: absolute; left: 0; top: 0; border: 1.5px solid #F7F4ED; border-radius: 2px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .28); pointer-events: none; }
+
+.cmp-note { position: absolute; left: 50%; top: 50%; translate: -50% -50%; max-width: 80%; text-align: center; color: var(--on-stage-2); pointer-events: none; opacity: 0; transition: opacity .2s; }
+.cmp-note.show { opacity: 1; transition-delay: .25s; }
+.cmp-err {
+  position: absolute; left: 50%; bottom: 12px; translate: -50% 0; padding: 6px 10px; border-radius: 8px; background: var(--tag);
+  color: #FF9A8A; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .2s;
+}
+.cmp-err.show { opacity: 1; }
+
+/* ── Compare: the timeline ────────────────────────────────────────────────── */
+.cmp-time { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 14px var(--sh-gut) 0; }
+.cmp-steps { display: flex; gap: 4px; }
+.cmp-steps .sh-key { width: 30px; padding: 0; }
+.cmp-steps .sh-key .i { margin: 0; }
+.cmp-film { position: relative; height: 40px; padding: 0; touch-action: none; cursor: pointer; outline: none; }
+.cmp-film:focus-visible::after { content: ""; position: absolute; inset: -3px; border-radius: 9px; outline: 2px solid var(--focus); }
+.sh-tiles { position: absolute; inset: 0; display: flex; border-radius: 7px; overflow: hidden; background: var(--stage); box-shadow: 0 0 0 1px var(--hair); }
+.sh-tiles canvas { flex: 1 1 0; min-width: 0; height: 100%; display: block; object-fit: cover; opacity: 0; transition: opacity .24s; }
+.sh-tiles canvas.in { opacity: .92; }
+.sh-tiles canvas + canvas { box-shadow: inset 1px 0 0 rgba(0, 0, 0, .55); }
+.sh-head-mark { position: absolute; top: -4px; bottom: -4px; left: 0; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--signal); box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); pointer-events: none; will-change: transform; }
+.cmp-clock { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; text-align: right; min-width: 8.6em; }
+.cmp-clock b { color: var(--ink); font-weight: 620; transition: color .15s; }
+.cmp-clock.pending b { color: var(--ink-3); }
+
+/* ── Compare: audio A/B ───────────────────────────────────────────────────── */
+.ab-stage { --wl: 18px; position: relative; height: 176px; margin: 0 var(--sh-gut); border-radius: 10px; overflow: hidden; background: var(--stage); box-shadow: 0 0 0 1px var(--hair); touch-action: none; cursor: pointer; outline: none; }
+.ab-stage:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
+.ab-stage.has-cover { --wl: 184px; }
+.ab-cover { position: absolute; left: 12px; top: 12px; width: 152px; height: 152px; border-radius: 6px; object-fit: cover; box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); pointer-events: none; opacity: 0; transition: opacity .2s; }
+.has-cover .ab-cover { opacity: 1; }
+.ab-wave { position: absolute; top: 22px; bottom: 22px; left: var(--wl); right: 18px; transition: opacity .3s; }
+.ab-wave > i { position: absolute; inset: 0; mask: var(--wave) 0 0 / 100% 100% no-repeat; transition: background-color .12s; }
+.ab-wave .rest { background: rgba(244, 241, 234, .2); }
+.ab-wave .done { background: var(--wave-c); clip-path: inset(0 calc(100% - var(--p, 0) * 100%) 0 0); }
+/* what has played takes the material of the file you're hearing: raw for the original, yellow for the pressed one */
+.ab-stage { --wave-c: #B3AEA4; }
+.ab-stage.on-b { --wave-c: #FFC21A; }
+.ab-wave.flat { opacity: 0; }
+/* without a waveform (still decoding, or it couldn't be decoded): a plain track */
+.ab-track { position: absolute; left: var(--wl); right: 18px; top: 50%; height: 4px; margin-top: -2px; border-radius: 2px; background: rgba(255, 255, 255, .12); opacity: 0; transition: opacity .2s; pointer-events: none; }
+.ab-track::after { content: ""; position: absolute; inset: 0; border-radius: 2px; background: var(--wave-c); transform-origin: 0 0; transform: scaleX(var(--p, 0)); transition: background-color .12s; }
+.ab-wave.flat + .ab-track { opacity: 1; }
+.ab-head { position: absolute; top: 12px; bottom: 12px; left: var(--wl); width: 2px; margin-left: -1px; border-radius: 1px; background: #F7F4ED; box-shadow: 0 0 0 .5px rgba(0, 0, 0, .4); pointer-events: none; will-change: transform; }
+.ab-ghost { position: absolute; top: 18px; bottom: 18px; left: var(--wl); width: 1px; background: rgba(244, 241, 234, .35); pointer-events: none; opacity: 0; transition: opacity .12s; }
+.ab-stage:hover .ab-ghost { opacity: 1; }
+.ab-stage .cmp-note { color: var(--on-stage-2); }
+
+.ab-ctl { display: flex; align-items: center; gap: 14px; padding: 14px var(--sh-gut) 0 calc(var(--sh-gut) + 2px); min-width: 0; }
+.ab-play {
+  flex: none; width: 42px; height: 42px; border: 0; border-radius: 50%; display: grid; place-items: center;
+  background: var(--cap); color: var(--ink);
+  box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair), 0 2px 0 light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .45)), var(--lift-2);
+  transition: transform .43s var(--spring-snappy), box-shadow .2s;
+}
+.ab-play:active { transform: translateY(1.5px); box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair), 0 .5px 0 light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .45)); transition-duration: .08s; }
+.ab-play:disabled { opacity: .45; }
+.ab-play .i { width: 18px; height: 18px; }
+.ab-play .i.play { margin-left: 2px; }
+.ab-clock { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; min-width: 7.6em; }
+.ab-clock b { color: var(--ink); font-weight: 620; }
+.ab-groove { margin-left: auto; flex: 0 1 470px; min-width: 0; }
+.ab-groove > button { height: 44px; flex: 1 1 0; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 10px; align-content: center; text-align: left; padding: 0 12px; }
+.ab-groove > button .letter { grid-row: 1 / 3; align-self: center; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-weight: 700; font-size: 12px; background: var(--groove); color: var(--ink-2); box-shadow: inset 0 1px 1px light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .5)); }
+.ab-groove > button[aria-pressed="true"] .letter { background: var(--raw); color: var(--ink); }
+.ab-groove > button.b[aria-pressed="true"] .letter { background: var(--signal); color: var(--on-signal); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 1px 0 var(--signal-edge); }
+.ab-groove > button .t { font-weight: inherit; line-height: 17px; overflow: hidden; text-overflow: ellipsis; }
+.ab-groove > button small { font-size: 12px; line-height: 16px; color: var(--ink-3); font-weight: 430; overflow: hidden; text-overflow: ellipsis; }
+.ab-groove > button[aria-pressed="true"] small { color: var(--ink-2); }
+.ab-groove > button:disabled small { color: var(--ink-3); }
+
+/* ── Trim ─────────────────────────────────────────────────────────────────── */
+.tr-stage { position: relative; flex: 1; min-height: 120px; margin: 0 var(--sh-gut); border-radius: 10px; overflow: hidden; background: var(--stage); box-shadow: 0 0 0 1px var(--hair); }
+.tr-stage video, .tr-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+.tr-stage .tr-ctl { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 2px; padding: 2px 10px 2px 2px; border-radius: 9px; background: var(--tag); color: var(--on-stage); box-shadow: 0 0 0 1px rgba(255, 255, 255, .07); }
+.tr-ctl button { width: 30px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--on-stage); display: grid; place-items: center; }
+.tr-ctl button:hover { background: rgba(255, 255, 255, .1); }
+.tr-ctl .i.play { margin-left: 1px; }
+.tr-ctl .now { font-variant-numeric: tabular-nums; font-weight: 560; }
+.tr-ctl.frames button { display: none; }
+.tr-ctl.frames { padding-left: 10px; }
+
+.tr-rail { position: relative; margin: 14px calc(var(--sh-gut) + 6px) 0; height: 78px; touch-action: none; }
+.tr-track { position: absolute; left: 0; right: 0; top: 0; height: 30px; cursor: pointer; }
+.tr-track .hollow { position: absolute; top: 7px; height: 18px; background: var(--hatch); mask: var(--sh-hatch) 0 0 / 4000px 40px no-repeat; }
+.tr-track .hollow.l { left: 0; width: calc(var(--a) * 100%); }
+.tr-track .hollow.r { left: calc(var(--b) * 100%); right: 0; }
+.tr-track .stop { position: absolute; top: 3px; bottom: 2px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--stop); }
+.tr-track .stop.l { left: 0; margin-left: 0; }
+.tr-track .stop.r { right: 0; margin-left: 0; }
+.tr-track .kept { position: absolute; top: 7px; height: 16px; left: calc(var(--a) * 100%); width: calc((var(--b) - var(--a)) * 100%); border-radius: 4px; background: var(--raw); box-shadow: inset 0 1px 0 var(--raw-hi), 0 2px 0 var(--raw-lo); }
+.tr-h {
+  position: absolute; z-index: 2; top: 1px; width: 9px; height: 28px; margin-left: -4.5px; padding: 0; border: 0; border-radius: 3px;
+  background: var(--cap); cursor: ew-resize; touch-action: none;
+  box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--hair-2), 0 1px 3px light-dark(rgba(40, 30, 10, .25), rgba(0, 0, 0, .6));
+  transition: box-shadow .15s;
+}
+.tr-h::before, .tr-h::after { content: ""; position: absolute; top: 9px; height: 10px; width: 1px; border-radius: 1px; background: var(--ink-3); }
+.tr-h::before { left: 3px; }
+.tr-h::after { left: 5px; }
+.tr-h.a { left: calc(var(--a) * 100%); }
+.tr-h.b { left: calc(var(--b) * 100%); }
+.tr-h:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tr-h.dragging { box-shadow: inset 0 1px 0 var(--cap-hi), 0 0 0 1px var(--ink-3), 0 3px 8px light-dark(rgba(40, 30, 10, .3), rgba(0, 0, 0, .7)); }
+.tr-film { position: absolute; left: 0; right: 0; top: 36px; height: 40px; cursor: pointer; }
+.tr-film .shade { position: absolute; top: 0; bottom: 0; background: light-dark(rgba(232, 231, 227, .72), rgba(12, 11, 10, .66)); pointer-events: none; }
+.tr-film .shade.l { left: 0; width: calc(var(--a) * 100%); border-radius: 7px 0 0 7px; }
+.tr-film .shade.r { left: calc(var(--b) * 100%); right: 0; border-radius: 0 7px 7px 0; }
+.tr-rail .sh-head-mark { top: 32px; bottom: -2px; width: 2px; margin-left: -1px; z-index: 1; }
+
+.tr-fields { display: flex; align-items: center; gap: 8px; padding: 12px var(--sh-gut) 0 calc(var(--sh-gut) + 6px); min-width: 0; }
+.tr-fields label { font-weight: 620; }
+.tr-fields .len { flex: 1; min-width: 0; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tr-fields .len b { color: var(--ink); font-weight: 620; }
+.tr-well { width: 88px; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: var(--groove); color: var(--ink); text-align: right; font-weight: 620; font-variant-numeric: tabular-nums; outline: none; user-select: text;
+  box-shadow: inset 0 1px 1.5px light-dark(rgba(40, 30, 10, .14), rgba(0, 0, 0, .55)), 0 1px 0 light-dark(rgba(255, 255, 255, .7), rgba(255, 255, 255, .04)); }
+.tr-well:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tr-foot { display: flex; align-items: center; gap: 8px; padding: 16px var(--sh-gut) 18px calc(var(--sh-gut) + 2px); }
+.tr-foot .spacer { flex: 1; }
+
+/* narrow window */
+@media (max-width: 1100px) {
+  .sh-weigh { grid-template-columns: 78px minmax(0, 1fr) 80px; }
+  .sh-foot { gap: 20px; }
+}

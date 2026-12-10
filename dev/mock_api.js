@@ -133,7 +133,7 @@
       id: rid(), path, name: path.split('\\').pop(), rel_dir, kind, task: tasks[0], tasks, info: structuredClone(info),
       thumb: THUMB[thumb] || null, trim: null, status: 'ready', progress: 0, stage: '', eta: null, speed: null,
       error: null, hint: null, log: '', notes: [], warning: null, out: null, out_size: null, written: null, summary: null,
-      started: null, finished: null, rev: 0, _secs: 8, _ratio: null, ...extra,
+      estimate: null, size: info.size, started: null, finished: null, rev: 0, _secs: 8, _ratio: null, ...extra,
     };
   }
   function add(key, extra) { const j = makeJob(key, extra); M.jobs.set(j.id, j); bump(j); return j; }
@@ -282,7 +282,7 @@
     const res = await plans(fin);
     fin.forEach((j, i) => {
       const r = res[i] || {};
-      const extra = { summary: r.summary || null };
+      const extra = { summary: r.summary || null, estimate: j.status === 'queued' ? null : r.estimate || null };
       if (j.status === 'done' && j._skip) {
         extra.out = null; extra.out_size = null;
       } else if (j.status === 'done') {
@@ -387,11 +387,12 @@
       for (const j of M.jobs.values()) {
         const ok = ids == null ? j.status === 'ready' : ids.includes(j.id) && ['ready', 'error', 'cancelled', 'done'].includes(j.status);
         if (!ok || !j.task) continue;
-        bump(j, { status: 'queued', progress: 0, stage: 'Waiting', eta: null, error: null, log: '', warning: null, notes: [], out: null, out_size: null, written: null, hint: null, _failAt: j.name.endsWith('.mts') ? 0.35 : null, _error: j.error || 'Error while decoding stream #0:0: Invalid data found when processing input', _log: j.log, _hint: j.hint });
+        bump(j, { status: 'queued', progress: 0, stage: 'Waiting', eta: null, error: null, log: '', warning: null, notes: [], out: null, out_size: null, written: null, estimate: null, hint: null, _failAt: j.name.endsWith('.mts') ? 0.35 : null, _error: j.error || 'Error while decoding stream #0:0: Invalid data found when processing input', _log: j.log, _hint: j.hint });
         n++;
       }
       const res = await plans([...M.jobs.values()].filter((j) => j.status === 'queued'));
-      [...M.jobs.values()].filter((j) => j.status === 'queued').forEach((j, i) => bump(j, { summary: res[i]?.summary || null }));
+      // Like the real queue, the run's estimate arrives with its plan (the real one sets it when the job starts).
+      [...M.jobs.values()].filter((j) => j.status === 'queued').forEach((j, i) => bump(j, { summary: res[i]?.summary || null, estimate: res[i]?.estimate || null }));
       return n;
     },
     async cancel(ids = null) {
@@ -451,7 +452,7 @@
       }
       const dur = j.trim ? (j.trim[1] ?? j.info.duration) - j.trim[0] : j.info.duration;
       return {
-        mode: 'visual', still: false, duration: Math.min(dur, 90), offset: j.trim ? j.trim[0] : 0, fps: 30, frames: Math.round(Math.min(dur, 90) * 30),
+        mode: 'visual', still: false, duration: Math.min(dur, 90), offset: j.trim ? j.trim[0] : 0, target: M.settings.video.mode === 'size' ? M.settings.video.target_mb * 1e6 : null, fps: 30, frames: Math.round(Math.min(dur, 90) * 30),
         src: { url: '/__fixture/video', frame: '/__fixture/frame-src', size: j.info.size, width: 1920, height: 1080, label: srcLab, playable: true, transcoded: false },
         out: { url: '/__fixture/video', frame: '/__fixture/frame-out', size: j.out_size, width: 1280, height: 720, label: lab, playable: true, transcoded: false },
       };
@@ -479,7 +480,7 @@
     flush();
     if (M.sceneOpen) {
       const [fn, id] = M.sceneOpen;
-      for (let i = 0; i < 100 && !(window.__ui && window.__ui[fn]); i++) await sleep(50);
+      for (let i = 0; i < 400 && !(window.__ui && window.__ui[fn]); i++) await sleep(50);   // up to 20 s
       await sleep(300);
       if (window.__ui && window.__ui[fn]) window.__ui[fn](id);
       else console.warn(`[mock] the UI doesn't expose window.__ui.${fn}`);

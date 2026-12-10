@@ -13,6 +13,7 @@ otherwise) and waits for the PNG, which Edge writes after its process exits.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -85,6 +86,12 @@ def main():
     # Warm the ffmpeg fixtures so captures don't race their generation.
     for name in ('frame-src', 'frame-out', 'still-src', 'still-out', 'audio-src', 'audio-out', 'video', 'cover'):
         preview.fixture(name, 0)
+    if any(sp.split(':')[0].startswith('compare') for sp in shots):
+        # Every second of the compare clip, so the filmstrip and scrubbing never wait on ffmpeg.
+        # Cached in %TEMP%\converter-preview, so only the first run pays for this.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 2)) as pool:
+            list(pool.map(lambda sec: preview.fixture('frame-out', sec), range(91)))
     ok = True
     had_errors = False
     try:

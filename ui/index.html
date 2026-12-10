@@ -4,130 +4,98 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Converter</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/sheets.css">
+  <script>window.__errs = []; addEventListener("error", (e) => __errs.push(e.message)); addEventListener("unhandledrejection", (e) => __errs.push(String(e.reason)));</script>
 </head>
 <body>
   <div class="app" id="app">
-    <header class="toolbar">
-      <div class="toolbar-actions">
-        <button class="btn" id="add-files" title="Add files (Ctrl+O)">
-          <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>Add files
-        </button>
-        <button class="btn" id="add-folder" title="Add a folder, including subfolders">
-          <svg viewBox="0 0 16 16"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>Add folder
-        </button>
-      </div>
-      <div class="queue-count" id="queue-count"></div>
-      <button class="update-pill" id="update-pill" hidden></button>
-      <div class="toolbar-actions right">
-        <button class="btn quiet" id="clear-done" hidden>Clear finished</button>
-        <button class="btn quiet" id="clear-all" hidden>Clear all</button>
-      </div>
+    <header class="strip">
+      <button class="key" id="add-files" title="Add files (Ctrl+O)"><i data-icon="plus"></i>Add files</button>
+      <button class="key" id="add-folder" title="Add a folder, including subfolders (Ctrl+Shift+O)"><i data-icon="folder"></i>Add folder</button>
+      <span class="count" id="count"></span>
+      <span class="spacer"></span>
+      <button class="update" id="update" title="Open the download page" hidden><span class="dot"></span><span></span></button>
+      <button class="key flat" id="clear-done" hidden>Clear finished</button>
+      <button class="key flat" id="clear-all" title="Remove every file that isn't converting" hidden>Clear list</button>
     </header>
 
     <main class="queue" id="queue">
-      <section class="empty" id="empty">
-        <div class="empty-mark" aria-hidden="true">
-          <span style="--c: var(--video)"></span><span style="--c: var(--gif)"></span><span style="--c: var(--audio)"></span><span style="--c: var(--image)"></span>
+      <ul class="rows" id="rows" role="listbox" aria-multiselectable="true" aria-label="Files to convert"></ul>
+
+      <section class="empty" id="empty" hidden>
+        <div class="footprints" aria-hidden="true">
+          <div class="lane empty-print" style="--orig:.86"><i class="hollow"></i><i class="raw"></i><i class="stop"></i></div>
+          <div class="lane empty-print" style="--orig:.58"><i class="hollow"></i><i class="raw"></i><i class="stop"></i></div>
+          <div class="lane empty-print" style="--orig:.34"><i class="hollow"></i><i class="raw"></i><i class="stop"></i></div>
         </div>
-        <h1>Drop files or folders here</h1>
-        <p>Videos get re-encoded, GIFs get compressed, music becomes Opus with tags and cover art intact.
-          Drop a whole album folder to do every track.</p>
-        <div class="empty-actions">
-          <button class="btn" data-action="add-files">Choose files</button>
-          <button class="btn" data-action="add-folder">Choose a folder</button>
+        <h1 id="empty-title">Drop files to make them smaller</h1>
+        <p>Videos get re-encoded, GIFs get compressed, and music becomes Opus with its tags and cover art. Drop a whole album folder to do every track.</p>
+        <div class="keys">
+          <button class="key" data-add="files">Choose files<span class="kbd">Ctrl+O</span></button>
+          <button class="key" data-add="folder">Choose a folder<span class="kbd">Ctrl+Shift+O</span></button>
         </div>
-        <button class="about" id="about"></button>
+        <p class="about"><span id="about-version"></span><button class="link" id="about-repo"></button></p>
       </section>
+
       <section class="empty setup" id="setup" hidden>
-        <div class="empty-mark" aria-hidden="true">
-          <span style="--c: var(--video)"></span><span style="--c: var(--gif)"></span><span style="--c: var(--audio)"></span><span style="--c: var(--image)"></span>
+        <div class="footprints" aria-hidden="true">
+          <div class="lane fetching" id="setup-print" style="--orig:.86"><i class="hollow"></i><i class="raw"></i><i class="stop"></i></div>
+          <div class="fetch-line" id="setup-line" hidden><span id="setup-what"></span><span class="tnum" id="setup-count"></span></div>
         </div>
         <h1>One download before you start</h1>
-        <p>Converter uses <b>ffmpeg</b> for the encoding and <b>opusenc</b> for Opus audio. It can fetch both from their
-          official builds (<span id="setup-size"></span>), check them against a fixed checksum, and keep them in its own folder.</p>
-        <div class="setup-progress" id="setup-progress" hidden>
-          <div class="sizebar"><i id="setup-bar"></i></div>
-          <div class="setup-status" id="setup-status"></div>
+        <p id="setup-text"></p>
+        <div class="keys">
+          <button class="key press" id="setup-go">Download</button>
+          <button class="key flat" id="setup-cancel" hidden>Cancel</button>
         </div>
-        <p class="setup-error" id="setup-error" hidden></p>
-        <div class="empty-actions" id="setup-actions">
-          <button class="btn primary" id="setup-go">Download</button>
-        </div>
-        <button class="btn quiet" id="setup-cancel" hidden>Cancel</button>
-        <p class="setup-alt">Already have ffmpeg? Put <code>ffmpeg.exe</code> and <code>ffprobe.exe</code> on your PATH and restart Converter.</p>
+        <p class="fail" id="setup-fail" role="alert" hidden></p>
+        <p class="about">Already have ffmpeg? Put <code>ffmpeg.exe</code> and <code>ffprobe.exe</code> on your PATH and restart Converter.</p>
       </section>
-      <ul class="rows" id="rows"></ul>
     </main>
 
-    <aside class="panel" id="panel">
-      <nav class="tabs" id="tabs" role="tablist"></nav>
-      <div class="panel-body" id="panel-body"></div>
+    <div class="dropedge" id="dropedge" aria-hidden="true"></div>
+
+    <aside class="panel" id="panel" aria-label="Settings">
+      <nav class="tabs" id="tabs"></nav>
+      <div class="panes" id="panes"></div>
     </aside>
 
     <footer class="bar">
       <div class="dest">
-        <span class="dest-label">Save to</span>
-        <div class="seg small" id="dest-mode">
-          <button data-v="beside">Next to originals</button>
-          <button data-v="folder">Folder</button>
-        </div>
-        <button class="path-btn" id="dest-folder" title="Choose output folder"></button>
-        <label class="dest-conflict">If it exists
-          <select id="conflict">
-            <option value="rename">Add a number</option>
-            <option value="skip">Skip</option>
-            <option value="overwrite">Replace</option>
-          </select>
-        </label>
+        <span class="lbl">Save to</span>
+        <div class="groove" id="dest-mode" role="group" aria-label="Save to"><span class="cap"></span><button data-v='"beside"' aria-pressed="false">Next to originals</button><button data-v='"folder"' aria-pressed="false">Folder…</button></div>
+        <button class="select path" id="dest-folder" hidden><i data-icon="folder"></i><span></span></button>
+        <span class="lbl conflict-lbl">If the name is taken</span>
+        <button class="select" id="conflict" title="What to do when a file with the same name already exists" aria-haspopup="menu"><span class="pre">If taken:</span><span class="v">Add a number</span><i data-icon="chev"></i></button>
       </div>
-      <div class="totals" id="totals"></div>
-      <button class="btn ghost-danger" id="cancel-all" hidden>Cancel all</button>
-      <button class="btn primary" id="start" disabled>Convert</button>
+      <div class="totals" id="totals" hidden>
+        <div class="big dense"></div>
+        <div class="sub" aria-live="polite"></div>
+      </div>
+      <button class="key flat danger" id="cancel-all" hidden>Cancel all</button>
+      <button class="key press" id="start" title="Convert (Ctrl+Enter)" disabled><span class="lbl">Convert</span><span class="kbd">Ctrl+Enter</span></button>
     </footer>
   </div>
 
-  <div class="drop-overlay" id="drop-overlay"><div>Drop to add</div></div>
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" data-sheet-keep></div>
 
-  <dialog class="trim" id="trim">
-    <form method="dialog" class="trim-inner">
-      <header>
-        <h2 id="trim-title">Trim</h2>
-        <button class="icon-btn" value="cancel" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-      </header>
-      <div class="trim-stage">
-        <video id="trim-video" controls preload="auto"></video>
-        <img id="trim-frame" alt="" hidden>
-      </div>
-      <div class="trim-range" id="trim-range">
-        <div class="trim-fill" id="trim-fill"></div>
-        <input type="range" id="trim-a" min="0" max="1000" step="1" aria-label="Start">
-        <input type="range" id="trim-b" min="0" max="1000" step="1" aria-label="End">
-      </div>
-      <div class="trim-controls">
-        <div class="trim-point">
-          <label for="trim-start">Start</label>
-          <input id="trim-start" class="time" spellcheck="false">
-          <button type="button" class="btn small" id="trim-set-start">Use current</button>
-        </div>
-        <div class="trim-length" id="trim-length"></div>
-        <div class="trim-point end">
-          <button type="button" class="btn small" id="trim-set-end">Use current</button>
-          <input id="trim-end" class="time" spellcheck="false">
-          <label for="trim-end">End</label>
-        </div>
-      </div>
-      <footer>
-        <button type="button" class="btn quiet" id="trim-reset">Use whole video</button>
-        <span class="spacer"></span>
-        <button class="btn" value="cancel">Cancel</button>
-        <button class="btn primary" value="ok" id="trim-ok" autofocus>Apply</button>
-      </footer>
-    </form>
-  </dialog>
-
-  <script>window.__errs = []; addEventListener("error", (e) => __errs.push(e.message)); addEventListener("unhandledrejection", (e) => __errs.push(String(e.reason)));</script>
-  <script src="app.js"></script>
+  <script src="js/util.js"></script>
+  <script src="js/motion.js"></script>
+  <script src="js/icons.js"></script>
+  <script src="js/sheet.js"></script>
+  <script src="js/compare.js"></script>
+  <script src="js/trim.js"></script>
+  <script src="js/model.js"></script>
+  <script src="js/menu.js"></script>
+  <script src="js/controls.js"></script>
+  <script src="js/row.js"></script>
+  <script src="js/reorder.js"></script>
+  <script src="js/queue.js"></script>
+  <script src="js/panel.js"></script>
+  <script src="js/bar.js"></script>
+  <script src="js/empty.js"></script>
+  <script src="js/app.js"></script>
 </body>
 </html>
