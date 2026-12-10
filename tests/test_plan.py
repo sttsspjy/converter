@@ -63,6 +63,20 @@ class VideoPlanTests(unittest.TestCase):
         with self.assertRaises(tasks.PlanError) as cm:
             tasks.video_plan(vinfo(dur=3600), vs(mode='size', target_mb=10), None, CAPS)
         self.assertIn('Too long', str(cm.exception))
+        self.assertEqual(cm.exception.kind, 'too_long')
+        self.assertEqual(cm.exception.data['target_mb'], 10)
+        self.assertIn(f'at least {cm.exception.data["need_mb"]} MB', str(cm.exception))
+
+    def test_summaries_are_comma_joined(self):
+        p = tasks.video_plan(vinfo(3840, 2160, fps=60), vs(resolution=720, fps=30), None, CAPS)
+        self.assertEqual(p['summary'], 'HEVC GPU, 720p, Balanced, 30 fps')
+        p = tasks.video_plan(vinfo(dur=180), vs(mode='size', target_mb=10, codec='h264'), None, CAPS)
+        self.assertRegex(p['summary'], r'^H\.264 GPU, \d+p, \d+ kbps, 30 fps$')
+        g = tasks.gif_plan({'kind': 'gif', 'width': 400, 'height': 300, 'fps': 20, 'duration': 3},
+                           dict(DEFAULTS['gif'], fps=10), None, CAPS)
+        self.assertEqual(g['summary'], 'GIF, 400×300, 10 fps, 256 colors')
+        for summary in (p['summary'], g['summary']):
+            self.assertNotIn('·', summary)
 
     def test_trim_shortens_duration_for_size_math(self):
         full = tasks.video_plan(vinfo(dur=600), vs(mode='size', target_mb=25), None, CAPS)
@@ -87,8 +101,22 @@ class AudioPlanTests(unittest.TestCase):
         self.assertAlmostEqual(p['estimate'], 240 * 128_000 / 8, delta=50_000)
 
     def test_missing_opusenc_is_reported(self):
-        with self.assertRaises(tasks.PlanError):
+        with self.assertRaises(tasks.PlanError) as cm:
             tasks.audio_plan({'kind': 'audio', 'duration': 10}, dict(DEFAULTS['audio']), None, {'opusenc': False})
+        self.assertEqual((cm.exception.kind, cm.exception.data), ('needs_tool', {'tool': 'opusenc'}))
+
+    def test_cover_note_in_summary(self):
+        p = tasks.audio_plan({'kind': 'audio', 'duration': 10, 'has_cover': True},
+                             dict(DEFAULTS['audio'], cover='shrink'), None, CAPS)
+        self.assertEqual(p['summary'], 'Opus 128 kbps, cover shrunk')
+
+
+class GpuNameTests(unittest.TestCase):
+    def test_picks_the_nvidia_adapter(self):
+        from converter.tools import pick_nvidia
+        self.assertEqual(pick_nvidia(['Intel(R) UHD Graphics 770', 'NVIDIA GeForce RTX 4070 SUPER ']),
+                         'NVIDIA GeForce RTX 4070 SUPER')
+        self.assertIsNone(pick_nvidia(['AMD Radeon RX 7800 XT', None]))
 
 
 if __name__ == '__main__':

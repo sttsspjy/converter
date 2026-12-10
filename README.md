@@ -77,8 +77,11 @@ python -m venv .venv
 use the installer. Pushing a `v*` tag builds the installer on GitHub Actions and publishes a release.
 
 Code map: `converter/tasks.py` holds what each task does, `converter/jobs.py` is the queue,
-`converter/fetch.py` downloads the tools, `converter/api.py` is what the UI calls, and `ui/` is plain
-HTML/CSS/JS with no build step.
+`converter/fetch.py` downloads the tools, `converter/api.py` is what the UI calls, `converter/compare.py` and
+`converter/mediaserver.py` serve the before/after frames and media to the UI, `converter/winchrome.py` (title bar,
+taskbar progress, window placement) and `converter/clipboard.py` (copy the output as a file) talk to Windows, and
+`ui/` is plain HTML/CSS/JS with no build step. `dev/shoot.py` takes screenshots of the real window from a
+scripted scenario.
 
 ## License
 

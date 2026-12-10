@@ -22,6 +22,13 @@ from converter.paths import LOCAL_DIR, RES_DIR  # noqa: E402
 LOCAL_DIR.mkdir(parents=True, exist_ok=True)
 LOCK = LOCAL_DIR / 'instance.json'
 
+# The native title bar and the window background before the page paints, per theme:
+# (caption / background color, caption text color). Match the UI's top surface so there is
+# no white flash and no seam; the UI also sends its colors through api.set_chrome().
+CHROME = {'dark': ('#16191f', '#e7eaf0'), 'light': ('#eceef2', '#1a1e26')}
+DEFAULT_SIZE = (1220, 800)
+MIN_SIZE = (960, 640)
+
 if sys.stderr is None or sys.stdout is None:   # pythonw / windowed exe: no console
     _log = open(LOCAL_DIR / 'converter.log', 'a', encoding='utf-8', buffering=1)
     sys.stdout = sys.stdout or _log
@@ -33,6 +40,11 @@ logging.basicConfig(level=logging.WARNING, stream=sys.stderr,
 def forward_to_running(paths: list[str]) -> bool:
     try:
         meta = json.loads(LOCK.read_text('utf-8'))
+        if sys.platform == 'win32' and meta.get('pid'):
+            # We were just launched by the user, so we may hand the foreground to the running
+            # window; otherwise its SetForegroundWindow only flashes the taskbar button.
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(int(meta['pid']))
         with socket.create_connection(('127.0.0.1', meta['port']), timeout=1.5) as s:
             s.sendall(json.dumps({'token': meta['token'], 'paths': paths}).encode('utf-8'))
             s.shutdown(socket.SHUT_WR)
@@ -45,7 +57,7 @@ def listen_for_instances(on_paths) -> socket.socket:
     token = secrets.token_hex(16)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(('127.0.0.1', 0))
-    srv.listen(4)
+    srv.listen(8)
     LOCK.write_text(json.dumps({'port': srv.getsockname()[1], 'token': token, 'pid': os.getpid()}), 'utf-8')
 
     def loop():
@@ -63,7 +75,10 @@ def listen_for_instances(on_paths) -> socket.socket:
                     msg = json.loads(data.decode('utf-8'))
                     if msg.get('token') == token:
                         conn.sendall(b'ok')
-                        on_paths(msg.get('paths') or [])
+                        # Off this loop: adding a big folder takes a while, and a second
+                        # instance waiting meanwhile would time out and open its own window.
+                        threading.Thread(target=on_paths, args=(msg.get('paths') or [],),
+                                         daemon=True, name='forwarded').start()
                 except Exception:
                     pass
     threading.Thread(target=loop, daemon=True, name='instance').start()
@@ -80,31 +95,56 @@ def system_dark() -> bool:
         return True
 
 
-def main():
-    paths = [os.path.abspath(a) for a in sys.argv[1:] if not a.startswith('--')]
-    if forward_to_running(paths):
-        return
-
-    if sys.platform == 'win32':
-        import ctypes
-        # Own taskbar identity, so Windows shows our icon instead of Python's.
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Converter.MediaConverter')
-        # Lets the installer notice a running copy before replacing files.
-        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, 'ConverterAppMutex')  # noqa: F841
-
+def create_app(paths: list[str], *, on_top: bool = False, focus: bool = True):
+    """Build the Api and the window and hook everything up; webview.start() runs it.
+    Returns (api, window, instance_socket). dev/shoot.py reuses this."""
     import webview
     from webview.dom import DOMEventHandler
+
+    from converter import winchrome
     from converter.api import APP_TITLE, Api
 
     api = Api()
     dark = system_dark()
+    caption, text = CHROME['dark' if dark else 'light']
+    saved = api._settings.section('general').get('window')
+    bounds = winchrome.initial_bounds(saved, DEFAULT_SIZE, MIN_SIZE)
+    place = {k: bounds[k] for k in ('x', 'y', 'width', 'height') if k in bounds}
     window = webview.create_window(
         APP_TITLE, url=str(RES_DIR / 'ui' / 'index.html'), js_api=api,
-        width=1220, height=800, min_size=(960, 640),
-        background_color='#16191f' if dark else '#eef0f3', text_select=False,
+        min_size=MIN_SIZE, maximized=bounds['maximized'], background_color=caption, text_select=False,
+        on_top=on_top, focus=focus, **place,
     )
     api._bind(window)
-    window.events.closing += api._on_closing
+
+    def before_show():
+        # GUI thread, window created but not shown yet: exact bounds and title bar colors
+        # now, so the first frame on screen is already right.
+        try:
+            hwnd = int(window.native.Handle.ToInt64())
+        except Exception:
+            return
+        winchrome.apply_exact_bounds(hwnd, bounds)
+        if bounds['maximized'] and bounds.get('exact'):
+            # SetWindowPos on the hidden form makes WinForms re-read the placement and drop the
+            # Maximized state pywebview set. Set it again; the exact rect stays the restore
+            # rect, so it also maximizes on the monitor it was closed on.
+            try:
+                form = window.native
+                form.WindowState = type(form.WindowState).Maximized
+            except Exception:
+                pass
+        winchrome.set_chrome(hwnd, dark, caption, text)
+
+    def on_closing():
+        ok = api._on_closing()
+        if ok is not False:
+            api._save_bounds()
+        return ok
+
+    window.events.before_show += before_show
+    window.events.shown += api._on_shown
+    window.events.closing += on_closing
 
     def push_added(result):
         try:
@@ -117,9 +157,7 @@ def main():
         dropped = [f.get('pywebviewFullPath') for f in files if f.get('pywebviewFullPath')]
         push_added(api.add_paths(dropped) if dropped else {'added': 0, 'skipped': len(files)})
 
-
     def on_forwarded(more):
-        push_added(api.add_paths(more))
         try:
             window.restore()
             hwnd = api._hwnd()
@@ -128,6 +166,8 @@ def main():
                 ctypes.windll.user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
+        if more:
+            push_added(api.add_paths(more))
 
     hooked = threading.Event()
 
@@ -141,7 +181,11 @@ def main():
 
     window.events.loaded += on_loaded
     srv = listen_for_instances(on_forwarded)
+    return api, window, srv
 
+
+def run(api, srv):
+    import webview
     webview.start(debug=os.environ.get('CONVERTER_DEBUG') == '1', icon=str(RES_DIR / 'assets' / 'icon.ico'),
                   storage_path=str(LOCAL_DIR / 'webview'), private_mode=False)
 
@@ -154,6 +198,23 @@ def main():
     deadline = time.time() + 4
     while api._queue.busy() and time.time() < deadline:
         time.sleep(0.1)
+    api._shutdown()
+
+
+def main():
+    paths = [os.path.abspath(a) for a in sys.argv[1:] if not a.startswith('--')]
+    if forward_to_running(paths):
+        return
+
+    if sys.platform == 'win32':
+        import ctypes
+        # Own taskbar identity, so Windows shows our icon instead of Python's.
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Converter.MediaConverter')
+        # Lets the installer notice a running copy before replacing files.
+        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, 'ConverterAppMutex')  # noqa: F841
+
+    api, _window, srv = create_app(paths)
+    run(api, srv)
 
 
 if __name__ == '__main__':

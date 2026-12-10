@@ -6,13 +6,15 @@ import json
 import os
 import subprocess
 import threading
+import time
 import urllib.request
 import webbrowser
 from pathlib import Path
 
 import webview
 
-from . import REPO, __version__, tasks
+from . import REPO, __version__, clipboard, tasks, winchrome
+from .compare import Compare
 from .fetch import SOURCES, Fetcher, missing_tools
 from .jobs import Queue
 from .mediaserver import MediaServer
@@ -28,8 +30,13 @@ class Api:
         self._settings = Settings()
         self._window: webview.Window | None = None
         self._queue = Queue(self._settings, on_idle=self._on_idle)
-        self._media = MediaServer(lambda jid: (self._queue.get(jid).path if self._queue.get(jid) else None))
+        self._compare = Compare(self._queue.get)
+        self._media = MediaServer(self._compare)
+        self._compare.urls = self._media
         self._last_title = APP_TITLE
+        self._hwnd_cache: int | None = None
+        self._taskbar: winchrome.TaskbarProgress | None = None
+        self._closed = threading.Event()
         self._fetcher = Fetcher(on_done=self._tools_changed)
         self._tools_rev = 0
         threading.Thread(target=TOOLS.detect_hw, daemon=True).start()
@@ -45,6 +52,7 @@ class Api:
             'quality_names': tasks.QUALITY_NAMES,
             'version': __version__,
             'repo': REPO,
+            'platform': {'win11': winchrome.is_win11()},
             **self.tools_info(),
         }
 
@@ -135,11 +143,17 @@ class Api:
     def clear(self, which: str = 'finished'):
         self._queue.clear(which)
 
-    def start(self, ids: list | None = None) -> int:
-        return self._queue.start(ids)
+    def start(self, ids: list | None = None, overrides: dict | None = None) -> int:
+        """Queue jobs. `overrides` changes their task settings for this run only, e.g.
+        start([id], {'encoder': 'cpu'}) for "Retry on CPU"; unknown keys are ignored."""
+        return self._queue.start(ids, overrides if isinstance(overrides, dict) else None)
 
     def cancel(self, ids: list | None = None):
         self._queue.cancel(ids)
+
+    def reorder(self, ids: list):
+        """New queue order; ids not listed keep their order after the listed ones."""
+        self._queue.reorder([i for i in (ids or []) if isinstance(i, str)])
 
     # ── settings / preview ──
     def save_settings(self, patch: dict) -> dict:
@@ -159,9 +173,10 @@ class Api:
                 plan = tasks.PLANNERS[job.task](job.info, s[job.task], job.trim, caps)
                 out[job.id] = {'summary': plan['summary'], 'estimate': plan.get('estimate')}
             except tasks.PlanError as e:
-                out[job.id] = {'problem': str(e)}
+                # problem_kind + data let the UI offer the fix, e.g. too_long with need_mb.
+                out[job.id] = {**e.data, 'problem': str(e), 'problem_kind': e.kind}
             except Exception as e:  # noqa: BLE001
-                out[job.id] = {'problem': str(e)}
+                out[job.id] = {'problem': str(e), 'problem_kind': None}
         return out
 
     # ── files ──
@@ -176,8 +191,23 @@ class Api:
         if path and os.path.exists(path):
             os.startfile(path) if IS_WIN else subprocess.Popen(['xdg-open', path])
 
-    def media_url(self, job_id: str) -> str:
-        return self._media.url(job_id)
+    def media_url(self, job_id: str, which: str = 'src') -> str | None:
+        """Streamable URL of a job's source ('src') or finished output ('out')."""
+        job = self._queue.get(job_id)
+        if job is None or which not in ('src', 'out'):
+            return None
+        if which == 'out' and not self._compare.media_path(job_id, 'out'):
+            return None
+        return self._media.media_url(job_id, which)
+
+    def compare_info(self, job_id: str) -> dict | None:
+        """Everything the compare sheet needs for a finished job (see .overnight/API.md)."""
+        return self._compare.info(job_id)
+
+    def copy_file(self, job_id: str) -> bool:
+        """Put the finished output on the clipboard as a file (Ctrl+V pastes the file)."""
+        out = self._compare.media_path(job_id, 'out')
+        return bool(out) and clipboard.copy_files([out], self._hwnd())
 
     def frame(self, job_id: str, t: float) -> str | None:
         job = self._queue.get(job_id)
@@ -186,7 +216,7 @@ class Api:
     # ── window chrome ──
     def _update_title(self):
         active, total, frac = self._queue.overall()
-        title = f'{round(frac * 100)}% · {active} left · {APP_TITLE}' if active else APP_TITLE
+        title = f'{round(frac * 100)}%, {active} left – {APP_TITLE}' if active else APP_TITLE
         if title != self._last_title and self._window:
             self._last_title = title
             try:
@@ -195,10 +225,59 @@ class Api:
                 pass
 
     def _hwnd(self) -> int | None:
+        if self._hwnd_cache:
+            return self._hwnd_cache
         try:
             return int(self._window.native.Handle.ToInt64())
         except Exception:
             return None
+
+    def set_chrome(self, dark: bool, caption: str, text: str):
+        """The UI's top-surface and text colors (#rrggbb) for the native title bar."""
+        winchrome.set_chrome(self._hwnd(), bool(dark), caption if isinstance(caption, str) else None,
+                             text if isinstance(text, str) else None)
+
+    def _on_shown(self):
+        """The window is on screen: start driving the taskbar button's progress."""
+        self._hwnd_cache = self._hwnd()
+        if IS_WIN and self._hwnd_cache and self._taskbar is None:
+            self._taskbar = winchrome.TaskbarProgress(self._hwnd_cache)
+            threading.Thread(target=self._taskbar_loop, daemon=True, name='taskbar-watch').start()
+
+    def _taskbar_loop(self):
+        tb = self._taskbar
+        was_active, error_until = False, 0.0
+        while not self._closed.wait(0.4):
+            try:
+                active, _, frac = self._queue.overall()
+                if active:
+                    tb.set(tb.NORMAL, frac)
+                    was_active, error_until = True, 0.0
+                    continue
+                if was_active:
+                    was_active = False
+                    if self._queue.batch_failed():
+                        error_until = time.time() + 8   # red for a moment, then back to plain
+                if time.time() < error_until:
+                    tb.set(tb.ERROR, 1.0)
+                else:
+                    tb.set(tb.NOPROGRESS)
+            except Exception:
+                pass
+        tb.close()
+
+    def _save_bounds(self):
+        """On close (GUI thread): remember the window's size, position and maximized state."""
+        hwnd = self._hwnd()
+        restore = None
+        try:
+            rb = self._window.native.RestoreBounds
+            restore = (rb.X, rb.Y, rb.X + rb.Width, rb.Y + rb.Height)
+        except Exception:
+            pass
+        bounds = winchrome.read_bounds(hwnd, restore)
+        if bounds:
+            self._settings.update({'general': {'window': bounds}})
 
     def _on_idle(self):
         if not IS_WIN:
@@ -228,3 +307,8 @@ class Api:
             return False
         self._queue.kill_all()
         return True
+
+    def _shutdown(self):
+        self._closed.set()
+        self._compare.close()
+        self._media.close()

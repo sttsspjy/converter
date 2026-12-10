@@ -20,6 +20,52 @@ class ProbeError(Exception):
     pass
 
 
+def _probe_message(stderr: bytes, path: Path) -> str:
+    """ffprobe's last error line, without the file path it starts with, in plain words."""
+    lines = stderr.decode('utf-8', 'replace').strip().splitlines()
+    msg = lines[-1] if lines else ''
+    for prefix in (str(path), path.name):
+        if msg.startswith(prefix + ':'):
+            msg = msg[len(prefix) + 1:].strip()
+    low = msg.lower()
+    if not msg or 'invalid data found' in low or 'moov atom not found' in low:
+        return 'Not a media file ffmpeg can read (or the file is damaged)'
+    if 'no such file' in low:
+        return 'The file is gone: it was moved or deleted'
+    if 'permission denied' in low:
+        return 'Windows didn’t allow reading this file'
+    return msg
+
+
+def _pillow_still(path: Path) -> dict | None:
+    """Size and timing of images ffprobe can't read (animated WebP), via Pillow."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            w, h = im.size
+            n = getattr(im, 'n_frames', 1) or 1
+            dur = 0.0
+            if n > 1:
+                for i in range(n):
+                    im.seek(i)
+                    im.load()
+                    dur += frame_delay(im.info.get('duration'), im.format)
+            return {'width': w, 'height': h, 'frames': n, 'animated': n > 1, 'duration': dur,
+                    'vcodec': (im.format or '').lower() or None}
+    except Exception:
+        return None
+
+
+def frame_delay(ms, fmt: str | None = None) -> float:
+    """Seconds a GIF/WebP frame stays on screen. Very short delays play as 100 ms in browsers
+    (and in ffmpeg's GIF reader), so they're counted that way."""
+    try:
+        ms = float(ms or 0)
+    except (TypeError, ValueError):
+        ms = 0
+    return (100 if ms <= (10 if fmt != 'GIF' else 19) else ms) / 1000
+
+
 def _fps(rate: str | None) -> float | None:
     if not rate or rate in ('0/0', '0'):
         return None
@@ -60,8 +106,7 @@ def probe(path: str) -> dict:
     r = run([TOOLS.ffprobe, '-v', 'error', '-print_format', 'json',
              '-show_format', '-show_streams', str(p)], timeout=60)
     if r.returncode != 0:
-        msg = r.stderr.decode('utf-8', 'replace').strip().splitlines()
-        raise ProbeError(msg[-1] if msg else 'Not a media file ffmpeg can read')
+        raise ProbeError(_probe_message(r.stderr, p))
     data = json.loads(r.stdout.decode('utf-8', 'replace') or '{}')
     fmt = data.get('format', {})
     streams = data.get('streams', [])
@@ -78,6 +123,10 @@ def probe(path: str) -> dict:
         duration = float(fmt.get('duration') or 0)
     except ValueError:
         duration = 0.0
+    try:
+        start_time = float(fmt.get('start_time') or 0)
+    except ValueError:
+        start_time = 0.0
     if not duration and video:
         try:
             duration = float(video.get('duration') or 0)
@@ -108,6 +157,7 @@ def probe(path: str) -> dict:
         'audio_tracks': len(audios),
         'audio_codecs': [a.get('codec_name') for a in audios],
         'has_subs': any(s.get('codec_type') == 'subtitle' for s in streams),
+        'start_time': start_time,
     }
 
     if video:
@@ -125,6 +175,16 @@ def probe(path: str) -> dict:
             'hdr': video.get('color_transfer') in ('smpte2084', 'arib-std-b67'),
             'frames': int(video['nb_frames']) if str(video.get('nb_frames', '')).isdigit() else None,
         })
+        if info['vcodec'] == 'gif' and info['frames'] and info.get('duration'):
+            # GIF delays are whole centiseconds, so a 15 fps GIF alternates 6 and 7 cs and
+            # ffprobe's average says 16.67. Frames over duration is what plays.
+            info['fps'] = round(info['frames'] / info['duration'], 3)
+        if kind == 'image' and not (w and h):
+            # ffmpeg can't decode animated WebP (it reports 0×0); Pillow can.
+            still = _pillow_still(p)
+            if not still:
+                raise ProbeError('Not an image Converter can read')
+            info.update(still)
     if audio:
         info.update({
             'acodec': audio.get('codec_name'),
@@ -139,9 +199,27 @@ def probe(path: str) -> dict:
     return info
 
 
+def _pillow_thumb(path: str, height: int) -> str | None:
+    try:
+        import io
+        from PIL import Image, ImageOps
+        with Image.open(path) as im:
+            im = ImageOps.exif_transpose(im).convert('RGBA')
+            im.thumbnail((height * 4, height), Image.BICUBIC)
+            bg = Image.new('RGB', im.size, (128, 128, 128))
+            bg.paste(im, mask=im.getchannel('A'))
+            buf = io.BytesIO()
+            bg.save(buf, 'JPEG', quality=80)
+        return 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return None
+
+
 def thumbnail(path: str, info: dict, height: int = 120) -> str | None:
     """Return a small JPEG as a data URI, or None."""
     kind = info.get('kind')
+    if kind == 'image' and info.get('animated'):
+        return _pillow_thumb(path, height)
     args = [TOOLS.ffmpeg, '-hide_banner', '-v', 'error', '-nostdin']
     if kind == 'video' and info.get('duration', 0) > 2:
         args += ['-ss', f"{info['duration'] * 0.2:.2f}"]

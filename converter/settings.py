@@ -56,6 +56,8 @@ DEFAULTS: dict = {
     'general': {
         'low_priority': True,
         'keep_awake': True,
+        # Saved on close, restored at launch (logical px, i.e. physical px / display scale).
+        'window': {'x': None, 'y': None, 'width': None, 'height': None, 'maximized': False},
     },
 }
 

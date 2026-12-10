@@ -42,12 +42,46 @@ def find_tool(name: str) -> str | None:
     return None
 
 
+DISPLAY_CLASS = r'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+
+
+def pick_nvidia(names) -> str | None:
+    return next((n.strip() for n in names if n and 'nvidia' in n.lower()), None)
+
+
+def gpu_name() -> str | None:
+    """The NVIDIA adapter's name, e.g. "NVIDIA GeForce RTX 4070 SUPER", from the display
+    adapters' DriverDesc in the registry (no subprocess). None without one."""
+    if not IS_WIN:
+        return None
+    try:
+        import winreg
+        names = []
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, DISPLAY_CLASS) as cls:
+            for i in range(256):
+                try:
+                    sub = winreg.EnumKey(cls, i)
+                except OSError:
+                    break
+                if not sub.isdigit():           # "Properties" and friends
+                    continue
+                try:
+                    with winreg.OpenKey(cls, sub) as k:
+                        names.append(str(winreg.QueryValueEx(k, 'DriverDesc')[0]))
+                except OSError:
+                    continue
+        return pick_nvidia(names)
+    except Exception:
+        return None
+
+
 class Tools:
     def __init__(self):
         self.ffmpeg = self.ffprobe = self.opusenc = self.gifsicle = None
         self.nvenc: dict[str, bool] = {}
         self.encoders: set[str] = set()
         self._hw_done = threading.Event()
+        self.gpu_name = gpu_name()
         self.refresh(probe_hw=False)
 
     def refresh(self, probe_hw: bool = True):
@@ -88,6 +122,7 @@ class Tools:
             'opusenc': bool(self.opusenc),
             'gifsicle': bool(self.gifsicle),
             'nvenc': self.nvenc,
+            'gpu_name': self.gpu_name,
             'encoders': sorted(self.encoders),
             'missing_encoders': [e for e in WANTED_ENCODERS if self.encoders and e not in self.encoders],
         }

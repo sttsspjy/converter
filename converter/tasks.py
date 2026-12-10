@@ -45,7 +45,14 @@ IMAGE_EXT = {'webp': '.webp', 'avif': '.avif', 'jpg': '.jpg', 'png': '.png'}
 
 
 class PlanError(Exception):
-    pass
+    """A plan that can't work, said in plain words. `kind` and `data` let the UI offer a fix:
+    too_long (need_mb, target_mb), missing_encoder (encoder), needs_tool (tool), no_duration,
+    no_size."""
+
+    def __init__(self, msg: str, kind: str | None = None, **data):
+        super().__init__(msg)
+        self.kind = kind
+        self.data = data
 
 
 CPU_ENCODER = {'h264': 'libx264', 'hevc': 'libx265', 'av1': 'libsvtav1'}
@@ -56,7 +63,7 @@ def need_encoder(caps: dict, name: str, what: str):
     have = caps.get('encoders')
     if have and name not in have:
         raise PlanError(f'This ffmpeg has no {name} for {what}. Use the GPU encoder, or download '
-                        f'Converter’s own ffmpeg from the setup prompt')
+                        f'Converter’s own ffmpeg from the setup prompt', 'missing_encoder', encoder=name)
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -114,7 +121,7 @@ def video_plan(info: dict, s: dict, trim, caps: dict) -> dict:
     src_fps = info.get('fps') or 30
     dur = effective_duration(info, trim)
     if not w or not h:
-        raise PlanError('Could not read the video size')
+        raise PlanError('Could not read the video size', 'no_size')
 
     fps = src_fps
     if s['fps'] and s['fps'] < src_fps - 0.5:
@@ -143,7 +150,7 @@ def video_plan(info: dict, s: dict, trim, caps: dict) -> dict:
 
     if s['mode'] == 'size':
         if dur <= 0:
-            raise PlanError('Unknown duration, so the size can’t be targeted')
+            raise PlanError('Unknown duration, so the size can’t be targeted', 'no_duration')
         target_bytes = s['target_mb'] * 1_000_000
         total_kbps = target_bytes * 8 / 1000 / dur * 0.965   # container overhead
         if amode != 'none':
@@ -156,7 +163,8 @@ def video_plan(info: dict, s: dict, trim, caps: dict) -> dict:
         vkbps = total_kbps - akbps * len(info.get('audio_codecs') or [1]) if amode != 'none' else total_kbps
         if vkbps < 60:
             need = math.ceil((60 + akbps) * dur / 8 / 1000 / 0.965)
-            raise PlanError(f'Too long for {s["target_mb"]} MB. Trim it or allow at least {need} MB')
+            raise PlanError(f'Too long for {s["target_mb"]} MB. Trim it or allow at least {need} MB',
+                            'too_long', need_mb=need, target_mb=s['target_mb'])
         plan['vkbps'] = int(vkbps)
 
         short = min(min(w, h), cap_short)
@@ -172,20 +180,20 @@ def video_plan(info: dict, s: dict, trim, caps: dict) -> dict:
                     break
             plan['fps'] = fps
         plan['width'], plan['height'] = fit_short(w, h, short)
-        summary = f'{plan["height"] if w >= h else plan["width"]}p · {fmt_kbps(vkbps)}'
+        summary = f'{plan["height"] if w >= h else plan["width"]}p, {fmt_kbps(vkbps)}'
         plan['estimate'] = int(target_bytes * 0.97)
     else:
         plan['width'], plan['height'] = fit_short(w, h, cap_short)
         plan['crf'] = CRF[(codec, enc)][s['quality']]
         short_out = plan['height'] if w >= h else plan['width']
-        summary = f'{short_out}p · {QUALITY_NAMES[s["quality"]]}'
+        summary = f'{short_out}p, {QUALITY_NAMES[s["quality"]]}'
         plan['estimate'] = None
 
     if fps != src_fps:
-        summary += f' · {fps:g} fps'
+        summary += f', {fps:g} fps'
     plan['scaled'] = (plan['width'], plan['height']) != (w, h)
     plan['ten_bit'] = codec != 'h264' and (info.get('bit_depth') or 8) >= 10
-    plan['summary'] = f'{CODEC_LABEL[codec]} {"GPU" if enc == "gpu" else "CPU"} · {summary}'
+    plan['summary'] = f'{CODEC_LABEL[codec]} {"GPU" if enc == "gpu" else "CPU"}, {summary}'
     return plan
 
 
@@ -293,7 +301,7 @@ GIF_EXT = {'gif': '.gif', 'webp': '.webp', 'mp4': '.mp4'}
 def gif_plan(info: dict, s: dict, trim, caps: dict) -> dict:
     w, h = info.get('width') or 0, info.get('height') or 0
     if not w:
-        raise PlanError('Could not read the frame size')
+        raise PlanError('Could not read the frame size', 'no_size')
     src_fps = info.get('fps') or 10
     fps = s['fps'] if s['fps'] and s['fps'] < src_fps - 0.5 else None
     nw, nh = fit_long(w, h, s['max_side'])
@@ -317,7 +325,7 @@ def gif_plan(info: dict, s: dict, trim, caps: dict) -> dict:
     if info.get('kind') == 'video' and fmt == 'gif' and dur > 20:
         parts.append(f'{dur:.0f} s long, trim it for a smaller GIF')
     return {'width': nw, 'height': nh, 'fps': fps, 'format': fmt,
-            'summary': f'{fmt.upper()} · ' + ' · '.join(parts), 'estimate': None}
+            'summary': ', '.join([fmt.upper()] + parts), 'estimate': None}
 
 
 def _gif_cmd(src, info, s, w, h, fps, colors, trim, out):
@@ -389,14 +397,14 @@ def audio_plan(info: dict, s: dict, trim, caps: dict) -> dict:
     dur = effective_duration(info, trim)
     kbps = {'opus': s['opus_kbps'], 'mp3': s['mp3_kbps'], 'aac': s['aac_kbps']}.get(fmt)
     if fmt == 'opus' and not caps.get('opusenc'):
-        raise PlanError('Opus needs opusenc. Download it from the Audio settings')
+        raise PlanError('Opus needs opusenc. Download it from the Audio settings', 'needs_tool', tool='opusenc')
     if fmt == 'mp3':
         need_encoder(caps, 'libmp3lame', 'MP3')
     est = int(dur * kbps * 1000 / 8 * 1.01) if kbps and dur else None
     label = {'opus': 'Opus', 'mp3': 'MP3', 'aac': 'AAC', 'flac': 'FLAC'}[fmt]
     summary = f'{label} {kbps} kbps' if kbps else f'{label} lossless'
     if info.get('has_cover') and s['cover'] != 'keep':
-        summary += ' · ' + ('cover shrunk' if s['cover'] == 'shrink' else 'no cover')
+        summary += ', ' + ('cover shrunk' if s['cover'] == 'shrink' else 'no cover')
     return {'format': fmt, 'kbps': kbps, 'summary': summary, 'estimate': est}
 
 
@@ -463,9 +471,38 @@ def image_plan(info: dict, s: dict, trim, caps: dict) -> dict:
     w, h = info.get('width') or 0, info.get('height') or 0
     nw, nh = fit_long(w, h, s['max_side']) if w else (0, 0)
     fmt = s['format']
-    q = '' if fmt == 'png' else f' · quality {s["quality"]}'
+    q = '' if fmt == 'png' else f', quality {s["quality"]}'
+    if info.get('animated'):
+        q += ', first frame only' if fmt == 'jpg' else ', animated'
     return {'format': fmt, 'width': nw, 'height': nh, 'estimate': None,
-            'summary': f'{fmt.upper()} · {nw}×{nh}{q}'}
+            'summary': f'{fmt.upper()}, {nw}×{nh}{q}'}
+
+
+ANIMATED_IMAGE = {'webp': 'WEBP', 'png': 'PNG', 'avif': 'AVIF'}
+
+
+def _save_animated(ctx, im, fmt: str, quality: int, max_side: int, kw: dict):
+    """Animated WebP in, animated WebP / APNG / AVIF out, every frame and its timing kept."""
+    from PIL import Image
+
+    from .probe import frame_delay
+    frames, durations = [], []
+    n = im.n_frames
+    for i in range(n):
+        im.seek(i)
+        im.load()
+        durations.append(round(frame_delay(im.info.get('duration'), im.format) * 1000))
+        frame = im.convert('RGBA')
+        if max_side and max(frame.size) > max_side:
+            frame.thumbnail((max_side, max_side), Image.LANCZOS)
+        frames.append(frame)
+        ctx.progress(0.7 * (i + 1) / n)
+    opts = dict(save_all=True, append_images=frames[1:], duration=durations, loop=im.info.get('loop', 0), **kw)
+    if fmt == 'webp':
+        opts.update(quality=quality, method=4)
+    elif fmt == 'avif':
+        opts.update(quality=quality)
+    frames[0].save(ctx.out, ANIMATED_IMAGE[fmt], **opts)
 
 
 def image_execute(ctx):
@@ -474,6 +511,13 @@ def image_execute(ctx):
     ctx.stage('Converting')
     with Image.open(ctx.src) as im:
         icc = im.info.get('icc_profile')
+        if getattr(im, 'is_animated', False) and getattr(im, 'n_frames', 1) > 1:
+            if s['format'] in ANIMATED_IMAGE:
+                _save_animated(ctx, im, s['format'], s['quality'], s['max_side'],
+                               {'icc_profile': icc} if icc else {})
+                ctx.progress(1.0)
+                return
+            ctx.warn('JPG can’t move, so only the first frame was kept. Pick WebP to keep the animation')
         im = ImageOps.exif_transpose(im)
         if s['max_side'] and max(im.size) > s['max_side']:
             im.thumbnail((s['max_side'], s['max_side']), Image.LANCZOS)
