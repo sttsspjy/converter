@@ -93,8 +93,8 @@ class Tools:
             self._hw_done.clear()
             threading.Thread(target=self.detect_hw, daemon=True).start()
 
-    def detect_hw(self):
-        """List encoders, then test-encode a tiny clip with each NVENC encoder.
+    def detect_hw(self, gpu: bool = True):
+        """List encoders, then (with `gpu`) test-encode a tiny clip with each NVENC encoder.
         Listing alone isn't enough: NVENC shows up in builds without an NVIDIA GPU."""
         nvenc, encoders = {}, set()
         try:
@@ -105,7 +105,7 @@ class Tools:
                 parts = line.split()
                 if len(parts) >= 2 and parts[1] in WANTED_ENCODERS:
                     encoders.add(parts[1])
-            for codec, enc in (('h264', 'h264_nvenc'), ('hevc', 'hevc_nvenc'), ('av1', 'av1_nvenc')):
+            for codec, enc in (('h264', 'h264_nvenc'), ('hevc', 'hevc_nvenc'), ('av1', 'av1_nvenc')) if gpu else ():
                 r = run([self.ffmpeg, '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i',
                          'color=s=256x256:d=0.2', '-c:v', enc, '-f', 'null', '-'], timeout=20)
                 nvenc[codec] = r.returncode == 0

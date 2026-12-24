@@ -1,4 +1,4 @@
-# PyInstaller spec: builds dist/Converter/ (one-folder, windowed).
+# PyInstaller spec: builds dist/Converter/ (one folder): Converter.exe, and converter-cli.exe for the command line.
 #   .venv\Scripts\python -m PyInstaller packaging\converter.spec --noconfirm
 from pathlib import Path
 
@@ -22,4 +22,14 @@ exe = EXE(
     version=str(ROOT / 'packaging' / 'version_info.txt'),
     upx=False,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name='Converter', upx=False)
+cli = Analysis([str(ROOT / 'cli.py')], pathex=[str(ROOT)], excludes=['tkinter', 'unittest', 'pydoc', 'test', 'webview', 'clr'], noarchive=False)
+cli_exe = EXE(
+    PYZ(cli.pure), cli.scripts, [],
+    exclude_binaries=True,
+    name='converter-cli',
+    icon=str(ROOT / 'assets' / 'icon.ico'),
+    console=True,
+    version=str(ROOT / 'packaging' / 'version_info.txt'),
+    upx=False,
+)
+coll = COLLECT(exe, a.binaries, a.datas, cli_exe, cli.binaries, cli.datas, name='Converter', upx=False)

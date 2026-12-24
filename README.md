@@ -60,6 +60,20 @@ clip is too long for the size you asked for. Output goes next to the originals o
 ever overwritten silently, and cancelled jobs leave no half-written files behind. Light and dark themes follow
 Windows.
 
+## From the command line
+
+`converter-cli.exe`, next to `Converter.exe`, does the same without a window:
+
+```powershell
+converter-cli "D:\Music\Album" --to opus
+converter-cli clip.mp4 --max-mb 10
+converter-cli clip.mp4 --to gif --start 0:12 --end 0:15 --size 480
+```
+
+What you don't give is as you set it in the app (bitrates, codec, where the files go), the originals stay as they are,
+and a missing ffmpeg or opusenc is downloaded once. `--help` lists the rest. With `--json` it prints a JSON object per
+line, for other programs; `converter/cli.py` describes them.
+
 ## Where things live
 
 | What | Where |
@@ -88,7 +102,7 @@ python -m venv .venv
 use the installer. Pushing a `v*` tag builds the installer on GitHub Actions and publishes a release.
 
 Code map: `converter/tasks.py` holds what each task does, `converter/jobs.py` is the queue,
-`converter/fetch.py` downloads the tools, `converter/api.py` is what the UI calls, `converter/compare.py` and
+`converter/fetch.py` downloads the tools, `converter/api.py` is what the UI calls, `converter/cli.py` is the command line, `converter/compare.py` and
 `converter/mediaserver.py` serve the before/after frames and media to the UI, `converter/winchrome.py` (title bar,
 taskbar progress, window placement) and `converter/clipboard.py` (copy the output as a file) talk to Windows, and
 `ui/` is plain HTML/CSS/JS with no build step (`ui/css/tokens.css` holds the colors and type, `ui/js/motion.js` the

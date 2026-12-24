@@ -303,10 +303,11 @@ def _pick_error(lines: list[str]) -> str | None:
 
 
 class Queue:
-    def __init__(self, settings, on_change=None, on_idle=None):
+    def __init__(self, settings, on_change=None, on_idle=None, thumbs=True):
         self.settings = settings
         self.on_change = on_change or (lambda: None)
         self.on_idle = on_idle or (lambda: None)
+        self.thumbs = thumbs           # nobody looks at them on the command line
         self.jobs: dict[str, Job] = {}
         self.lock = threading.RLock()
         self.cv = threading.Condition(self.lock)
@@ -382,7 +383,7 @@ class Queue:
             kind = info['kind']
             self.update(job, info=info, kind=kind, tasks=tasks.TASKS_FOR_KIND[kind],
                         task=tasks.TASKS_FOR_KIND[kind][0], status='ready')
-            thumb = thumbnail(job.path, info)
+            thumb = thumbnail(job.path, info) if self.thumbs else None
             if thumb:
                 self.update(job, thumb=thumb)
         except ProbeError as e:
